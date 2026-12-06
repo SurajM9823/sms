@@ -40,8 +40,6 @@ else:
         raise ImproperlyConfigured('Set a private random DJANGO_SECRET_KEY of at least 50 characters.')
     if not ALLOWED_HOSTS or '*' in ALLOWED_HOSTS:
         raise ImproperlyConfigured('Set explicit DJANGO_ALLOWED_HOSTS for production.')
-    if not os.getenv('DATABASE_URL', '').startswith(('postgres://', 'postgresql://')):
-        raise ImproperlyConfigured('Production requires a PostgreSQL DATABASE_URL.')
 
 # Application definition
 
@@ -89,8 +87,15 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-DATABASES = {'default': dj_database_url.config(
-    default=f"sqlite:///{BASE_DIR / 'db.sqlite3'}",
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+if not DATABASE_URL.startswith(('postgres://', 'postgresql://')):
+    raise ImproperlyConfigured(
+        'DATABASE_URL is required and must use PostgreSQL in every environment. '
+        'Set it in .env, or in the file selected by DJANGO_ENV_FILE. '
+        'SQLite fallback is disabled.'
+    )
+DATABASES = {'default': dj_database_url.parse(
+    DATABASE_URL,
     conn_max_age=60 if not DEBUG else 0,
     conn_health_checks=True,
 )}

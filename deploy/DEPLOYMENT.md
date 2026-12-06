@@ -41,7 +41,7 @@ sudo -u postgres createuser --pwprompt --no-superuser --no-createdb --no-creater
 sudo -u postgres createdb --owner=sms_app sms
 ```
 
-The role owns only the SMS database. Keep the default local-only PostgreSQL network binding; no public database port is needed. Production starts with an empty PostgreSQL database; existing SQLite data is NOT automatically copied. To preserve development data, export/import it deliberately before launch, verify user permissions and row counts, and keep a backup of the original SQLite file.
+The role owns only the SMS database. Keep the default local-only PostgreSQL network binding; no public database port is needed. SMS uses PostgreSQL in both development and production, with no SQLite fallback. A leftover `db.sqlite3` file is ignored and is not deleted. Production starts with an empty PostgreSQL database; existing SQLite data is NOT automatically copied. To preserve development data, export/import it deliberately before launch, verify user permissions and row counts, and keep a backup of the original SQLite file.
 
 ## 3. Production environment
 
@@ -56,6 +56,7 @@ Replace the secret placeholder with the generated secret and replace the databas
 
 ```bash
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py check --deploy
+sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py check_database
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py migrate --noinput
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py collectstatic --noinput
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py createsuperuser
@@ -132,3 +133,16 @@ sudo nginx -t
 The update script installs dependencies, checks production settings, creates a database backup, runs migrations and collectstatic, then restarts Gunicorn. Database migrations may require a maintenance window. Keep the prior source release and backup; schema changes are not always reversible, so rollback needs a plan for that release. Never run Django's development server in production.
 
 References: [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/), [WhiteNoise setup](https://whitenoise.readthedocs.io/en/stable/django.html), [Nginx proxy headers](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header), [PostgreSQL pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html).
+
+## Diagnose database selection on the existing VPS
+
+Use the exact same environment file as the service, even when running commands manually:
+
+```bash
+cd /srv/sms/sms_back
+sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py check_database
+```
+
+This prints the database engine, name, host, port and user, then tests a real connection. It never prints the password or full URL. Missing DATABASE_URL or a non-PostgreSQL URL stops startup with a clear configuration error. Changing DJANGO_DEBUG never changes the database backend. Set the real PostgreSQL credentials in `/etc/sms/sms.env`; changing settings does not transfer data from SQLite.
+
+After uploading the updated files, run check_database, then migrate using the command above and restart `sudo systemctl restart sms`. If settings are still different, inspect any service overrides locally with `sudo systemctl cat sms`: process environment overrides values from the environment file. Do not post secret values in logs or chat.
