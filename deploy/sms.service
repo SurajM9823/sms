@@ -1,0 +1,27 @@
+[Unit]
+Description=SMS Django application (Gunicorn)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=sms
+Group=sms
+WorkingDirectory=/srv/sms/sms_back
+Environment=DJANGO_DEBUG=0
+Environment=DJANGO_ENV_FILE=/etc/sms/sms.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/srv/sms/sms_back/.venv/bin/gunicorn --config gunicorn.conf.py config.wsgi:application
+ExecReload=/bin/kill -s HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+KillSignal=SIGTERM
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
