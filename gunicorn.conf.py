@@ -1,6 +1,6 @@
 import os
 
-bind = '127.0.0.1:8000'
+bind = '127.0.0.1:8010'
 workers = int(os.getenv('WEB_CONCURRENCY', '2'))
 timeout = 60
 graceful_timeout = 30

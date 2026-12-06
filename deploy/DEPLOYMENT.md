@@ -1,6 +1,6 @@
 # Deploy SMS to a VPS without Docker
 
-Target: Ubuntu 24.04 LTS, Python 3.12, local PostgreSQL, Gunicorn, Nginx, systemd, and Certbot. Replace `sms.example.com` everywhere with your domain. The deployed project path must be `/srv/sms/sms_back` (contains manage.py). No hosting resources are created by these files.
+Target: Ubuntu 24.04 LTS, Python 3.12, local PostgreSQL, Gunicorn, Nginx, systemd, and Certbot. This setup uses `sms.startupghar.com`. The deployed project path must be `/srv/sms/sms_back` (contains manage.py). Django serves its dashboard and admin below `/api/`; Nginx returns 404 at `/` until a frontend is installed there. No hosting resources are created by these files.
 
 ## 1. Server and source
 
@@ -23,7 +23,7 @@ cd /srv/sms/sms_back
 sudo -u sms .venv/bin/python -m pip install -r requirements.txt
 ```
 
-Allow your actual SSH port and ports 80/443 in both the provider firewall and server firewall. Keep PostgreSQL 5432 and Gunicorn 8000 private. If using UFW, allow SSH BEFORE enabling it; adjust OpenSSH if using a custom SSH port:
+Allow your actual SSH port and ports 80/443 in both the provider firewall and server firewall. Keep PostgreSQL 5432 and Gunicorn 8010 private. If using UFW, allow SSH BEFORE enabling it; adjust OpenSSH if using a custom SSH port:
 
 ```bash
 sudo ufw allow OpenSSH
@@ -52,7 +52,7 @@ python3 -c 'import secrets; print(secrets.token_hex(48))'
 sudoedit /etc/sms/sms.env
 ```
 
-Replace the secret placeholder with the generated secret, replace the database password, and set the real domain in ALLOWED_HOSTS and CSRF_TRUSTED_ORIGINS. Keep secrets out of Git. Do not copy development `.env` to the server. The app reads `/etc/sms/sms.env` when DJANGO_ENV_FILE points there; environment variables take precedence.
+Replace the secret placeholder with the generated secret and replace the database password. The supplied host values are set for `sms.startupghar.com`. Keep secrets out of Git. Do not copy development `.env` to the server. The app reads `/etc/sms/sms.env` when DJANGO_ENV_FILE points there; environment variables take precedence.
 
 ```bash
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py check --deploy
@@ -74,13 +74,13 @@ sudo cp deploy/nginx.conf /etc/nginx/sites-available/sms
 sudoedit /etc/nginx/sites-available/sms
 ```
 
-Replace `sms.example.com` in Nginx. Enable the site:
+The supplied Nginx config already uses the configured hostname. Enable the site:
 
 ```bash
 sudo ln -s /etc/nginx/sites-available/sms /etc/nginx/sites-enabled/sms
 sudo nginx -t
 sudo systemctl reload nginx
-sudo certbot --nginx -d sms.example.com --redirect
+sudo certbot --nginx -d sms.startupghar.com --redirect
 sudo certbot renew --dry-run
 ```
 
@@ -89,11 +89,11 @@ Until Certbot adds HTTPS, Django redirects HTTP to HTTPS and the public app will
 Verify from outside the VPS:
 
 ```bash
-curl -I http://sms.example.com/login/
-curl -I https://sms.example.com/login/
+curl -I http://sms.startupghar.com/api/login/
+curl -I https://sms.startupghar.com/api/login/
 ```
 
-Expect HTTP to redirect and HTTPS to return 200. Open `/admin/`, check CSS loads, create an organization user, then use a private browser window to log in at `/login/`, create an organization and branch, and confirm they survive an app restart.
+Expect HTTP to redirect and HTTPS to return 200. Open `/api/admin/`, check CSS loads, create an organization user, then use a private browser window to log in at `/api/login/`, create an organization and branch, and confirm they survive an app restart. `/` currently returns 404 and is reserved for the future frontend; place its static build or frontend reverse proxy in Nginx's root location when ready.
 
 ## 5. Backups and restore drills
 

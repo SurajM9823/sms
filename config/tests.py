@@ -12,7 +12,7 @@ class ProductionSettingsTests(SimpleTestCase):
                if not key.startswith('DJANGO_') and key != 'DATABASE_URL'}
         env.update(DJANGO_ENV_FILE=str(ROOT / '.nonexistent-test-env'), DJANGO_DEBUG='0',
                    DJANGO_SECRET_KEY='test-only-abcdef0123456789-' * 4,
-                   DJANGO_ALLOWED_HOSTS='sms.example.com',
+                   DJANGO_ALLOWED_HOSTS='sms.startupghar.com',
                    DATABASE_URL='postgresql://sms:password@127.0.0.1:5432/sms')
         env.update(overrides)
         return subprocess.run([sys.executable, '-c',
