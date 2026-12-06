@@ -12,7 +12,6 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 import os
-import dj_database_url
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 
@@ -87,18 +86,17 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
-if not DATABASE_URL.startswith(('postgres://', 'postgresql://')):
-    raise ImproperlyConfigured(
-        'DATABASE_URL is required and must use PostgreSQL in every environment. '
-        'Set it in .env, or in the file selected by DJANGO_ENV_FILE. '
-        'SQLite fallback is disabled.'
-    )
-DATABASES = {'default': dj_database_url.parse(
-    DATABASE_URL,
-    conn_max_age=60 if not DEBUG else 0,
-    conn_health_checks=True,
-)}
+# One database backend in all environments. DATABASE_URL is intentionally ignored.
+SQLITE_DB_PATH = Path(os.getenv('SQLITE_DB_PATH', str(BASE_DIR / 'db.sqlite3')))
+if not SQLITE_DB_PATH.is_absolute():
+    raise ImproperlyConfigured('SQLITE_DB_PATH must be an absolute filesystem path.')
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': SQLITE_DB_PATH,
+        'OPTIONS': {'timeout': 20},
+    },
+}
 
 
 # Password validation

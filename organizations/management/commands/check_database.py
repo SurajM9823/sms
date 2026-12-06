@@ -4,23 +4,17 @@ from django.db.utils import DatabaseError
 
 
 class Command(BaseCommand):
-    help = 'Show the configured database and verify PostgreSQL connectivity (no passwords).'
+    help = 'Show the SQLite database path and verify connectivity.'
 
     def handle(self, *args, **options):
-        config = connection.settings_dict
-        for label, key in [('Engine', 'ENGINE'), ('Database', 'NAME'), ('Host', 'HOST'),
-                           ('Port', 'PORT'), ('User', 'USER')]:
-            self.stdout.write(f'{label}: {config.get(key) or "(default)"}')
-        if connection.vendor != 'postgresql':
-            raise CommandError('SMS requires PostgreSQL.')
+        self.stdout.write(f"Engine: {connection.settings_dict['ENGINE']}")
+        self.stdout.write(f"Database: {connection.settings_dict['NAME']}")
+        if connection.vendor != 'sqlite':
+            raise CommandError('SMS requires SQLite.')
         try:
             with connection.cursor() as cursor:
                 cursor.execute('SELECT 1')
                 cursor.fetchone()
         except DatabaseError:
-            # Driver messages can contain credentials supplied in connection options.
-            raise CommandError(
-                'PostgreSQL connection failed. Check the database service, database name, '
-                'user, password, network access and DATABASE_URL in the selected environment.'
-            ) from None
-        self.stdout.write(self.style.SUCCESS('PostgreSQL connection successful.'))
+            raise CommandError('SQLite connection failed. Check that the database directory exists and the sms user can write to both the directory and database file.') from None
+        self.stdout.write(self.style.SUCCESS('SQLite connection successful.'))

@@ -1,6 +1,6 @@
 # SMS backend ? initial organization setup
 
-Django 5.2, PostgreSQL, and a responsive Django-template dashboard with a React-style layout. This first version does not include a React application or REST API.
+Django 5.2, SQLite, and a responsive Django-template dashboard with a React-style layout. This first version does not include a React application or REST API.
 
 ## Run locally (PowerShell)
 
@@ -8,8 +8,6 @@ Django 5.2, PostgreSQL, and a responsive Django-template dashboard with a React-
 cd sms_back
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-# Install PostgreSQL, create the sms database/user and set DATABASE_URL in .env.
 .\.venv\Scripts\python manage.py check_database
 .\.venv\Scripts\python manage.py migrate
 .\.venv\Scripts\python manage.py createsuperuser
@@ -29,5 +27,5 @@ Before deployment, set DJANGO_SECRET_KEY to a private random value, DJANGO_DEBUG
 
 ## VPS deployment (no Docker)
 
-Production uses `https://sms.startupghar.com/api/` for the Django dashboard, with admin at `/api/admin/`. The web root is reserved for a future frontend. See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for PostgreSQL, production environment, Gunicorn, Nginx, HTTPS, systemd, updates and backup setup. Copy `.env.example` to `.env` and configure PostgreSQL for local development. PostgreSQL is required in every mode; there is no SQLite fallback.
+Production uses `https://sms.startupghar.com/api/` for the Django dashboard, with admin at `/api/admin/`. The web root is reserved for a future frontend. See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for SQLite, production environment, Gunicorn, Nginx, HTTPS, systemd, updates and backup setup. Local development uses `sms_back/db.sqlite3` automatically. SQLite is the only backend. DATABASE_URL is ignored.
 #

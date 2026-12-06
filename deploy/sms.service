@@ -1,6 +1,6 @@
 [Unit]
 Description=SMS Django application (Gunicorn)
-After=network.target postgresql.service
+After=network.target
 
 [Service]
 Type=simple

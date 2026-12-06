@@ -1,6 +1,6 @@
 [Unit]
-Description=SMS PostgreSQL daily backup
-After=postgresql.service
+Description=SMS SQLite daily backup
+After=local-fs.target
 
 [Service]
 Type=oneshot
