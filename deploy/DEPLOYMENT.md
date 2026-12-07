@@ -1,6 +1,6 @@
 # Deploy SMS to a VPS without Docker
 
-Target: Ubuntu 24.04 LTS, Python 3.12, local PostgreSQL, Gunicorn, Nginx, systemd, and Certbot. This setup uses `sms.startupghar.com`. The deployed project path must be `/srv/sms/sms_back` (contains manage.py). Django serves its dashboard and admin below `/api/`; Nginx returns 404 at `/` until a frontend is installed there. No hosting resources are created by these files.
+Target: Ubuntu 24.04 LTS, Python 3.12, SQLite, Gunicorn, Nginx, systemd, and Certbot. This setup uses `sms.startupghar.com`. The deployed project path must be `/srv/sms/sms_back` (contains manage.py). Django serves its dashboard and admin below `/api/`; Nginx returns 404 at `/` until a frontend is installed there. No hosting resources are created by these files.
 
 ## 1. Server and source
 
@@ -8,8 +8,8 @@ Point your domain A record to the VPS public IPv4 address. Only add AAAA if IPv6
 
 ```bash
 sudo apt update
-sudo apt install -y python3-venv python3-pip postgresql postgresql-contrib nginx certbot python3-certbot-nginx
-sudo systemctl enable --now postgresql nginx
+sudo apt install -y python3-venv python3-pip nginx certbot python3-certbot-nginx
+sudo systemctl enable --now nginx
 sudo adduser --system --group --home /srv/sms sms
 sudo install -d -o sms -g sms -m 750 /srv/sms/sms_back
 ```
@@ -23,7 +23,7 @@ cd /srv/sms/sms_back
 sudo -u sms .venv/bin/python -m pip install -r requirements.txt
 ```
 
-Allow your actual SSH port and ports 80/443 in both the provider firewall and server firewall. Keep PostgreSQL 5432 and Gunicorn 8010 private. If using UFW, allow SSH BEFORE enabling it; adjust OpenSSH if using a custom SSH port:
+Allow your actual SSH port and ports 80/443 in both the provider firewall and server firewall. Keep Gunicorn 8010 private. SQLite has no network port. If using UFW, allow SSH BEFORE enabling it; adjust OpenSSH if using a custom SSH port:
 
 ```bash
 sudo ufw allow OpenSSH
@@ -31,17 +31,17 @@ sudo ufw allow 'Nginx Full'
 sudo ufw enable
 ```
 
-## 2. PostgreSQL
+## 2. SQLite storage
 
-Generate a database password locally on the VPS, save it in your password manager, and use it in the PostgreSQL password prompt and production environment file. Hex characters avoid URL escaping issues:
+SQLite is the only database backend in development and production. No database server, username, password, or DATABASE_URL is needed. Production stores the file outside the source tree so code uploads cannot overwrite it:
 
 ```bash
-python3 -c 'import secrets; print(secrets.token_hex(32))'
-sudo -u postgres createuser --pwprompt --no-superuser --no-createdb --no-createrole sms_app
-sudo -u postgres createdb --owner=sms_app sms
+sudo install -d -o sms -g sms -m 750 /var/lib/sms
 ```
 
-The role owns only the SMS database. Keep the default local-only PostgreSQL network binding; no public database port is needed. SMS uses PostgreSQL in both development and production, with no SQLite fallback. A leftover `db.sqlite3` file is ignored and is not deleted. Production starts with an empty PostgreSQL database; existing SQLite data is NOT automatically copied. To preserve development data, export/import it deliberately before launch, verify user permissions and row counts, and keep a backup of the original SQLite file.
+The sms user must be able to write to both the directory and the database file (SQLite also creates journal files). Keep this directory on local persistent disk, not a network filesystem. Set `SQLITE_DB_PATH=/var/lib/sms/db.sqlite3` in the production environment file. Do not change this path between deployments or you will open a different database.
+
+If you already have a SQLite database containing real data, stop the application and use the backup command below with the OLD database path, then install the resulting backup at `/var/lib/sms/db.sqlite3` owned by sms:sms before restarting. Do not overwrite an existing production database. Any previous PostgreSQL data needs a separate, verified export/import; changing settings does not copy it.
 
 ## 3. Production environment
 
@@ -52,7 +52,7 @@ python3 -c 'import secrets; print(secrets.token_hex(48))'
 sudoedit /etc/sms/sms.env
 ```
 
-Replace the secret placeholder with the generated secret and replace the database password. The supplied host values are set for `sms.startupghar.com`. Keep secrets out of Git. Do not copy development `.env` to the server. The app reads `/etc/sms/sms.env` when DJANGO_ENV_FILE points there; environment variables take precedence.
+Replace the secret placeholder with the generated secret and set SQLITE_DB_PATH=/var/lib/sms/db.sqlite3. The supplied host values are set for `sms.startupghar.com`. Keep secrets out of Git. Do not copy development `.env` to the server. The app reads `/etc/sms/sms.env` when DJANGO_ENV_FILE points there; environment variables take precedence.
 
 ```bash
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py check --deploy
@@ -106,17 +106,19 @@ sudo systemctl enable --now sms-backup.timer
 sudo systemctl list-timers sms-backup.timer
 ```
 
-Backups are private custom-format dumps in `/var/backups/sms`, daily around 02:00 UTC. No automatic deletion is performed. Monitor disk usage and arrange encrypted off-server copies with a retention policy; local disk copies alone do not protect against VPS loss. Also back up `/etc/sms/sms.env` securely. For point-in-time recovery, add managed PostgreSQL backups or a WAL backup solution.
+Backups are private SQLite files in `/var/backups/sms`, daily around 02:00 UTC. No automatic deletion is performed. Monitor disk usage and arrange encrypted off-server copies with a retention policy; local disk copies alone do not protect against VPS loss. Also back up `/etc/sms/sms.env` securely. Backups use SQLite online backup, followed by an integrity check. Monitor backup service failures.
 
-Test restoration into a NEW database, not the live one:
+Test backups with Python's sqlite3 module and `PRAGMA integrity_check`. For recovery, stop SMS first and restore a verified backup to a NEW filename. For example, choose an unused recovery name:
 
 ```bash
-sudo -u postgres createdb --owner=sms_app sms_restore_test
-sudo cat /var/backups/sms/YOUR_BACKUP.dump | sudo -u postgres pg_restore --exit-on-error --no-owner --no-acl --role=sms_app --dbname=sms_restore_test
-sudo -u postgres psql --dbname=sms_restore_test -c 'SELECT count(*) FROM organizations_organization;'
+sudo systemctl stop sms
+sudo install -o sms -g sms -m 640 /var/backups/sms/YOUR_BACKUP.sqlite3 /var/lib/sms/recovered.sqlite3
+sudoedit /etc/sms/sms.env
+# Set SQLITE_DB_PATH=/var/lib/sms/recovered.sqlite3
+sudo systemctl start sms
 ```
 
-A real recovery requires stopping SMS, preserving the damaged database, restoring a verified backup to a fresh database, pointing DATABASE_URL to it, and restarting and testing. Never blindly restore over live data.
+Verify login and organization/branch data. Preserve the old database and its journal files until recovery is confirmed. Do not copy a live SQLite database file directly; use the backup command.
 
 ## 6. Updates and diagnostics
 
@@ -130,19 +132,15 @@ sudo journalctl -u sms-backup -n 100 --no-pager
 sudo nginx -t
 ```
 
-The update script installs dependencies, checks production settings, creates a database backup, runs migrations and collectstatic, then restarts Gunicorn. Database migrations may require a maintenance window. Keep the prior source release and backup; schema changes are not always reversible, so rollback needs a plan for that release. Never run Django's development server in production.
+The update script installs dependencies, checks production settings and the database connection, stops Gunicorn to pause writes, creates a database backup, runs migrations and collectstatic, then restarts Gunicorn. If it fails after stopping the service, resolve the error before restarting. Database migrations may require a maintenance window. Keep the prior source release and backup; schema changes are not always reversible, so rollback needs a plan for that release. Never run Django's development server in production.
 
-References: [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/), [WhiteNoise setup](https://whitenoise.readthedocs.io/en/stable/django.html), [Nginx proxy headers](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header), [PostgreSQL pg_dump](https://www.postgresql.org/docs/current/app-pgdump.html).
-
-## Diagnose database selection on the existing VPS
-
-Use the exact same environment file as the service, even when running commands manually:
+## Diagnose the selected database
 
 ```bash
 cd /srv/sms/sms_back
 sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python manage.py check_database
 ```
 
-This prints the database engine, name, host, port and user, then tests a real connection. It never prints the password or full URL. Missing DATABASE_URL or a non-PostgreSQL URL stops startup with a clear configuration error. Changing DJANGO_DEBUG never changes the database backend. Set the real PostgreSQL credentials in `/etc/sms/sms.env`; changing settings does not transfer data from SQLite.
+This prints `django.db.backends.sqlite3` and the absolute database path, then checks connectivity. DATABASE_URL is ignored even if a previous PostgreSQL value remains in the environment; remove that unused variable to keep configuration clear. DEBUG does not select the database backend. Use the same DJANGO_ENV_FILE for migrations, admin creation and the service.
 
-After uploading the updated files, run check_database, then migrate using the command above and restart `sudo systemctl restart sms`. If settings are still different, inspect any service overrides locally with `sudo systemctl cat sms`: process environment overrides values from the environment file. Do not post secret values in logs or chat.
+References: [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/), [WhiteNoise setup](https://whitenoise.readthedocs.io/en/stable/django.html).

@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
@@ -24,8 +25,8 @@ class Command(BaseCommand):
         except OSError as exc:
             raise CommandError(f'Cannot create backup: {exc}') from None
         try:
-            with sqlite3.connect(source.as_uri() + '?mode=ro', uri=True) as src:
-                with sqlite3.connect(destination) as dst:
+            with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as src:
+                with closing(sqlite3.connect(destination)) as dst:
                     src.backup(dst)
                     if dst.execute('PRAGMA integrity_check').fetchone() != ('ok',):
                         raise CommandError('Backup integrity check failed.')

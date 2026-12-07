@@ -2,6 +2,8 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 
 class User(AbstractUser):
+    branch = models.ForeignKey('Branch', null=True, blank=True, on_delete=models.PROTECT, related_name='users')
+    role = models.ForeignKey('Role', null=True, blank=True, on_delete=models.PROTECT, related_name='users')
     is_organization_user = models.BooleanField(default=True, verbose_name='Organization user')
 
 class Organization(models.Model):
@@ -27,3 +29,44 @@ class Branch(models.Model):
         constraints = [models.UniqueConstraint(fields=['organization', 'code'], name='unique_branch_code_per_org')]
     def __str__(self):
         return f'{self.name} ({self.organization})'
+
+
+class Role(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='roles')
+    name = models.CharField(max_length=100)
+    can_manage_users = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_role_name_per_org')]
+
+    def __str__(self):
+        return self.name
+
+
+class Designation(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='designations')
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_designation_name_per_org')]
+
+    def __str__(self):
+        return self.name
+
+
+class Employee(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='employee')
+    designation = models.ForeignKey(Designation, on_delete=models.PROTECT)
+    phone = models.CharField(max_length=30, blank=True)
+    joined_on = models.DateField(null=True, blank=True)
+    address = models.TextField(blank=True)
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if not self.user.branch_id or self.designation.organization_id != self.user.branch.organization_id:
+            raise ValidationError("Employee designation must belong to the user's branch organization.")
+
+    def __str__(self):
+        return self.user.get_full_name() or self.user.username

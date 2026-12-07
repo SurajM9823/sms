@@ -13,3 +13,5 @@ backups/
 
 *.sqlite3
 *.sqlite3-*
+
+.runtime/

@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
-from .models import User, Organization, Branch
+from .models import User, Organization, Branch, Role, Designation, Employee
 
 admin.site.site_header = 'SMS Administration'
 admin.site.site_title = 'SMS Admin'
@@ -30,3 +30,7 @@ class BranchAdmin(admin.ModelAdmin):
     list_display = ('name', 'code', 'organization', 'phone')
     list_filter = ('organization',)
     search_fields = ('name', 'code')
+
+admin.site.register(Role)
+admin.site.register(Designation)
+admin.site.register(Employee)

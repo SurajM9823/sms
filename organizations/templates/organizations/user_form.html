@@ -1,0 +1,8 @@
+{% extends 'organizations/base.html' %}{% load static %}{% block content %}
+<div class="eyebrow">{{ branch.organization.name }} / {{ branch.name }} / NEW USER</div><h1>Create branch user</h1><p>Create an account and, when needed, its employee profile.</p>
+<section class="card form-card"><form method="post" id="user-form">{% csrf_token %}{{ form.non_field_errors }}
+<div class="form-grid">{% for field in form %}<div class="field {% if field.name == 'address' %}wide{% endif %}" {% if field.name == 'designation' or field.name == 'phone' or field.name == 'joined_on' or field.name == 'address' %}data-employee{% endif %}>
+{{ field.label_tag }}{{ field }}{{ field.errors }}{% if field.help_text %}<small>{{ field.help_text|safe }}</small>{% endif %}
+{% if field.name == 'role' or field.name == 'designation' %}<div class="lookup" data-field="{{ field.name }}" data-url="{% if field.name == 'role' %}{% url 'lookup_create' branch.pk 'roles' %}{% else %}{% url 'lookup_create' branch.pk 'designations' %}{% endif %}"><input type="search" placeholder="Search {{ field.label|lower }} or type a new name" aria-label="Search {{ field.label|lower }}"><button type="button" class="secondary add-custom" hidden>Add custom</button>{% if field.name == 'role' and branch.organization.owner_id == user.pk %}<label class="check"><input type="checkbox" class="manage-users"> Allow new role to manage branch users</label>{% endif %}<small class="lookup-status" role="status"></small></div>{% endif %}</div>{% endfor %}</div>
+<div class="actions"><button>Create user</button><a href="{% url 'branch_detail' branch.pk %}">Cancel</a></div></form></section>
+<script src="{% static 'organizations/users.js' %}" defer></script>{% endblock %}

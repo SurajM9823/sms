@@ -9,6 +9,9 @@ backend_patterns = [
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
     path('', views.dashboard, name='dashboard'),
     path('organization/', views.organization_edit, name='organization_edit'),
+    path('branches/<int:pk>/', views.branch_detail, name='branch_detail'),
+    path('branches/<int:pk>/users/new/', views.branch_user_create, name='branch_user_create'),
+    path('branches/<int:pk>/lookups/<str:kind>/', views.lookup_create, name='lookup_create'),
     path('branches/new/', views.branch_create, name='branch_create'),
 ]
 

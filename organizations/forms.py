@@ -18,3 +18,45 @@ class BranchForm(forms.ModelForm):
         if Branch.objects.filter(organization=self.instance.organization, code=code).exclude(pk=self.instance.pk).exists():
             raise forms.ValidationError('This branch code is already used in your organization.')
         return code
+
+
+from django.contrib.auth.forms import UserCreationForm
+from django.db import transaction
+from .models import User, Role, Designation, Employee
+
+
+class BranchUserForm(UserCreationForm):
+    role = forms.ModelChoiceField(queryset=Role.objects.none())
+    is_employee = forms.BooleanField(required=False, initial=True, label='Create employee profile')
+    designation = forms.ModelChoiceField(queryset=Designation.objects.none(), required=False)
+    phone = forms.CharField(max_length=30, required=False)
+    joined_on = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+    address = forms.CharField(required=False, widget=forms.Textarea)
+
+    class Meta:
+        model = User
+        fields = ['username', 'first_name', 'last_name', 'email', 'role', 'password1', 'password2', 'is_employee', 'designation', 'phone', 'joined_on', 'address']
+
+    def __init__(self, *args, branch, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.branch = branch
+        self.fields['role'].queryset = Role.objects.filter(organization=branch.organization)
+        self.fields['designation'].queryset = Designation.objects.filter(organization=branch.organization)
+
+    def clean(self):
+        data = super().clean()
+        if data.get('is_employee') and not data.get('designation'):
+            self.add_error('designation', 'Select a designation for the employee.')
+        return data
+
+    @transaction.atomic
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        user.branch = self.branch
+        user.is_organization_user = False
+        if not commit:
+            raise ValueError('Branch user creation requires commit=True.')
+        user.save()
+        if self.cleaned_data['is_employee']:
+            Employee.objects.create(user=user, **{key: self.cleaned_data[key] for key in ['designation', 'phone', 'joined_on', 'address']})
+        return user
