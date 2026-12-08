@@ -29,3 +29,4 @@ Before deployment, set DJANGO_SECRET_KEY to a private random value, DJANGO_DEBUG
 
 Production uses `https://sms.startupghar.com/api/` for the Django dashboard, with admin at `/api/admin/`. The web root is reserved for a future frontend. See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for SQLite, production environment, Gunicorn, Nginx, HTTPS, systemd, updates and backup setup. Local development uses `sms_back/db.sqlite3` automatically. SQLite is the only backend. DATABASE_URL is ignored.
 #
+# sms_front
