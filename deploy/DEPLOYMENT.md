@@ -1,6 +1,6 @@
 # Deploy SMS to a VPS without Docker
 
-Target: Ubuntu 24.04 LTS, Python 3.12, SQLite, Gunicorn, Nginx, systemd, and Certbot. This setup uses `sms.startupghar.com`. The deployed project path must be `/srv/sms/sms_back` (contains manage.py). Django serves its dashboard and admin below `/api/`; Nginx returns 404 at `/` until a frontend is installed there. No hosting resources are created by these files.
+Target: Ubuntu 24.04 LTS, Python 3.12, SQLite, Gunicorn, Nginx, systemd, and Certbot. This setup uses `sms.startupghar.com`. The deployed project path must be `/srv/sms/sms_back` (contains manage.py). Django serves its dashboard and admin below `/api/`; Nginx serves the React build at `/` from `/var/www/sms-front`. No hosting resources are created by these files.
 
 ## 1. Server and source
 
@@ -144,3 +144,28 @@ sudo -u sms env DJANGO_DEBUG=0 DJANGO_ENV_FILE=/etc/sms/sms.env .venv/bin/python
 This prints `django.db.backends.sqlite3` and the absolute database path, then checks connectivity. DATABASE_URL is ignored even if a previous PostgreSQL value remains in the environment; remove that unused variable to keep configuration clear. DEBUG does not select the database backend. Use the same DJANGO_ENV_FILE for migrations, admin creation and the service.
 
 References: [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/), [WhiteNoise setup](https://whitenoise.readthedocs.io/en/stable/django.html).
+
+
+## React frontend and session API
+
+Deploy the backend changes containing `organizations/auth_api.py` and the `/api/auth/` routes, then use the existing backend update process. No database migration is needed for these authentication endpoints.
+
+Build the sibling `sms-front` project with Node 24:
+
+```bash
+cd /path/to/sms-front
+npm ci
+npm run lint
+npm run build
+```
+
+Upload the contents of `dist/` to `/var/www/sms-front/` on the VPS. Ensure Nginx can read these files. Apply the `root`, `index` and `location /` portions from `deploy/nginx.conf` to the ACTIVE HTTPS server block. Preserve Certbot certificate directives and the existing `/api/` proxy. Do not replace a working HTTPS configuration with the HTTP-only template.
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+Open https://sms.startupghar.com/ and sign in using an existing branch or organization account. Profile is available in the sidebar and user menu. Authentication uses same-origin HttpOnly Django session cookies and CSRF protection. All authenticated roles can open React pages; existing Django management restrictions remain enforced.
+
+Verify `/api/auth/me/` returns JSON 401 when signed out, then verify login, refresh, profile and logout in the browser. See `sms-front/README.md` for request/response documentation. Other operational frontend forms are still browser-local and are not backed by Django APIs.

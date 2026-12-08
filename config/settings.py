@@ -171,3 +171,5 @@ LOGGING = {
     'handlers': {'console': {'class': 'logging.StreamHandler'}},
     'root': {'handlers': ['console'], 'level': 'INFO'},
 }
+
+CSRF_FAILURE_VIEW = 'organizations.auth_api.csrf_failure'

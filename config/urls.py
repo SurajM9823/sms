@@ -1,9 +1,13 @@
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
-from organizations import views
+from organizations import views, auth_api
 
 backend_patterns = [
+    path('auth/csrf/', auth_api.csrf, name='auth_csrf'),
+    path('auth/login/', auth_api.sign_in, name='auth_login'),
+    path('auth/me/', auth_api.me, name='auth_me'),
+    path('auth/logout/', auth_api.sign_out, name='auth_logout'),
     path('admin/', admin.site.urls),
     path('login/', auth_views.LoginView.as_view(template_name='registration/login.html'), name='login'),
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
