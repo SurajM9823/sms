@@ -19,7 +19,7 @@ def payload(user):
         'user_type': 'superuser' if user.is_superuser else ('organization_owner' if organization and organization.owner_id == user.pk else 'branch_user'),
         'is_employee': employee is not None,
         'role': {'id': role.pk, 'name': role.name} if role else None,
-        'organization': {'id': organization.pk, 'name': organization.name} if organization else None,
+        'organization': {'id': organization.pk, 'name': organization.name, 'email': organization.email, 'phone': organization.phone, 'address': organization.address} if organization else None,
         'branch': {'id': branch.pk, 'name': branch.name, 'code': branch.code} if branch else None,
         'employee': {'designation': {'id': employee.designation_id, 'name': employee.designation.name},
                      'phone': employee.phone, 'joined_on': employee.joined_on, 'address': employee.address} if employee else None,

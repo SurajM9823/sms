@@ -108,3 +108,29 @@ class FieldReport(models.Model):
 
     class Meta:
         ordering = ['-date', '-pk']
+
+
+class SmsGateway(models.Model):
+    organization = models.OneToOneField(Organization, on_delete=models.CASCADE, related_name='sms_gateway')
+    sender_id = models.CharField(max_length=30, blank=True)
+    encrypted_token = models.TextField(blank=True, editable=False)
+    enabled = models.BooleanField(default=False)
+    updated_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class SmsTestAttempt(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='sms_test_attempts')
+    requested_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='+')
+    request_id = models.UUIDField()
+    recipient = models.CharField(max_length=10)
+    message = models.TextField()
+    sender_id = models.CharField(max_length=30)
+    status = models.CharField(max_length=12, choices=[('Sending', 'Sending'), ('Queued', 'Queued'), ('Failed', 'Failed'), ('Unknown', 'Unknown')], default='Sending')
+    detail = models.CharField(max_length=250, blank=True)
+    sms_count = models.PositiveIntegerField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_org_sms_test_request')]

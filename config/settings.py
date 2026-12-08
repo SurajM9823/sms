@@ -173,3 +173,6 @@ LOGGING = {
 }
 
 CSRF_FAILURE_VIEW = 'organizations.auth_api.csrf_failure'
+
+# Optional dedicated Fernet key; otherwise credentials use a key derived from SECRET_KEY.
+SMS_CREDENTIAL_KEY = os.getenv('SMS_CREDENTIAL_KEY', '')

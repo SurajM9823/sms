@@ -1,9 +1,13 @@
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
-from organizations import views, auth_api, workspace_api
+from organizations import views, auth_api, workspace_api, sms_api
 
 backend_patterns = [
+    path('workspace/sms/settings/', sms_api.settings),
+    path('workspace/sms/credits/', sms_api.check_credits),
+    path('workspace/sms/test/', sms_api.test_send),
+    path('workspace/sms/attempts/', sms_api.attempts),
     path('workspace/bootstrap/', workspace_api.bootstrap),
     path('workspace/lookups/<str:kind>/', workspace_api.lookups),
     path('workspace/branches/', workspace_api.branches),
