@@ -104,3 +104,20 @@ Managers choose an employee within scope. Other users can submit only for their 
 Deploy backend first using the existing `deploy/update.sh` process, which backs up the production database, applies migrations `0003` and `0004`, collects static assets and restarts Django. Do not copy a development database onto the server. Then rebuild/redeploy the frontend from `sms_font` (`npm ci`, `npm run build`) and publish `dist/` contents to the active frontend web root. Existing users, roles, branches and employee profiles are preserved; new fields receive defaults. Earlier browser-local demo records are not automatically imported into Django.
 
 Employee transfers do not move report history: reports retain the branch recorded at submission. A destination branch cannot read reports from the employee's previous branch.
+
+## Customer directory
+
+Apply migrations before running the updated frontend (`python manage.py migrate`).
+
+- `GET/POST /api/workspace/customers/`: paginated directory and customer creation.
+- `GET/PATCH /api/workspace/customers/<id>/`: view or edit a scoped customer. Set `status` to `Inactive` to archive; permanent deletion is not exposed.
+- Filters: `search`, `branch`, `status`, `customer_type`, `page`, `page_size` (maximum 100).
+- Required: `name`, `mobile`, `branch`. Optional: `company`, `email`, `address`, `delivery_address`, `notes`. Customer types: Homeowner (default), Contractor, Architect, Business. Status defaults to Active.
+- Mobile accepts 10 Nepal digits starting 97/98 and common +977/977/00977 formatting. The canonical 10-digit value is unique per organization across every branch, enforced by a database constraint as well as form validation. Record IDs remain stable when a mobile number changes.
+- Session ownership determines organization; users can access and assign customers only within their permitted branches. Existing workspace policy permits authenticated branch users to maintain their branch's customers.
+- Only active customers are loaded into the existing SMS audience and sales picker. Sales quick-add uses this same customer endpoint. The directory does not send SMS on save. Existing sales and campaign workflows otherwise retain their current behavior.
+- Validation failures return `error` and field-specific `fields`. The form retains entered values and displays the returned errors. Successful saves display confirmation.
+
+Field scope: contact identity and company support homeowner/trade relationships; email supports alternative contact; separate contact/billing and delivery/site addresses support building-material deliveries. This follows the contact/address pattern documented by Odoo: https://www.odoo.com/documentation/18.0/applications/sales/sales_quotations/different_addresses.html . Notes support delivery instructions without inventing rigid business fields. HR personal information, inventory, accounting, credit limits and project-management modules are outside this customer directory.
+
+The previous browser-only customer records are not automatically imported: they are untrusted per-browser demo data and may contain duplicate mobile identities. Re-enter verified customers through the directory.

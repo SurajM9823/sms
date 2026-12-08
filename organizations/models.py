@@ -1,6 +1,36 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 
+
+class Customer(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='customers')
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='customers')
+    name = models.CharField(max_length=200)
+    mobile = models.CharField(max_length=10)
+    customer_type = models.CharField(max_length=20, choices=[(v, v) for v in ['Homeowner', 'Contractor', 'Architect', 'Business']], default='Homeowner')
+    company = models.CharField(max_length=200, blank=True)
+    email = models.EmailField(blank=True)
+    address = models.CharField(max_length=500, blank=True)
+    delivery_address = models.CharField(max_length=500, blank=True)
+    notes = models.TextField(max_length=2000, blank=True)
+    status = models.CharField(max_length=8, choices=[('Active', 'Active'), ('Inactive', 'Inactive')], default='Active')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'pk']
+        constraints = [models.UniqueConstraint(fields=['organization', 'mobile'], name='unique_customer_mobile_per_org')]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        from .customer_api import normalize_mobile
+        self.mobile = normalize_mobile(self.mobile)
+        if self.branch_id and self.organization_id and self.branch.organization_id != self.organization_id:
+            raise ValidationError({'branch': 'Choose a branch in your organization.'})
+
+    def __str__(self):
+        return f'{self.name} ({self.mobile})'
+
 class User(AbstractUser):
     branch = models.ForeignKey('Branch', null=True, blank=True, on_delete=models.PROTECT, related_name='users')
     role = models.ForeignKey('Role', null=True, blank=True, on_delete=models.PROTECT, related_name='users')

@@ -1,9 +1,11 @@
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
-from organizations import views, auth_api, workspace_api, sms_api
+from organizations import views, auth_api, workspace_api, sms_api, customer_api
 
 backend_patterns = [
+    path('workspace/customers/', customer_api.customers),
+    path('workspace/customers/<int:pk>/', customer_api.customer_detail),
     path('workspace/sms/settings/', sms_api.settings),
     path('workspace/sms/credits/', sms_api.check_credits),
     path('workspace/sms/test/', sms_api.test_send),
