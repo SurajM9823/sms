@@ -1,0 +1,435 @@
+import json
+from functools import wraps
+from datetime import date
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.paginator import Paginator
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Count, Prefetch, Value, F
+from django.db.models.functions import Concat
+from django.http import JsonResponse, Http404
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from .models import Organization, Branch, User, Role, Designation, Employee, DailyReport, FieldReport
+from .workspace_forms import BranchDetailsForm, AccountForm, EmployeeDetailsForm, DailyReportForm, FieldReportForm
+from .workspace_exports import export_response
+
+
+class InvalidRequest(Exception):
+    def __init__(self, message, fields=None):
+        self.message, self.fields = message, fields
+
+
+def endpoint(methods):
+    def decorate(view):
+        @never_cache
+        @wraps(view)
+        def wrapped(request, *args, **kwargs):
+            if not request.user.is_authenticated:
+                return JsonResponse({'error': 'Authentication required.'}, status=401)
+            if request.method not in methods:
+                response = JsonResponse({'error': 'Method not allowed.'}, status=405)
+                response['Allow'] = ', '.join(methods)
+                return response
+            try:
+                request.scope = Scope(request.user)
+                return view(request, *args, **kwargs)
+            except InvalidRequest as error:
+                return JsonResponse({'error': error.message, 'fields': error.fields or {}}, status=400)
+            except PermissionDenied:
+                return JsonResponse({'error': 'You do not have permission for this action.'}, status=403)
+            except Http404:
+                return JsonResponse({'error': 'Record not found.'}, status=404)
+            except ValidationError as error:
+                return JsonResponse({'error': '; '.join(error.messages)}, status=400)
+            except IntegrityError:
+                return JsonResponse({'error': 'This record conflicts with an existing record. Refresh and retry.'}, status=409)
+        return wrapped
+    return decorate
+
+
+class Scope:
+    def __init__(self, user):
+        self.user = user
+        owned = Organization.objects.filter(owner=user).first()
+        self.owner = owned is not None and user.is_organization_user
+        self.organization = owned if self.owner else (user.branch.organization if user.branch_id else None)
+        if not self.organization:
+            raise PermissionDenied
+        if not self.owner and user.branch.status != 'Active':
+            raise PermissionDenied
+        self.branches = Branch.objects.filter(organization=self.organization)
+        if not self.owner:
+            self.branches = self.branches.filter(pk=user.branch_id)
+        self.employees = Employee.objects.filter(user__branch__in=self.branches).select_related('user__branch', 'user__role', 'designation')
+        self.manage_employees = self.owner or bool(user.branch_id and user.role_id and user.role.organization_id == self.organization.pk and user.role.can_manage_users)
+
+    def require_owner(self):
+        if not self.owner:
+            raise PermissionDenied
+
+    def require_manager(self):
+        if not self.manage_employees:
+            raise PermissionDenied
+
+
+def body(request):
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (ValueError, UnicodeDecodeError):
+        raise InvalidRequest('Provide a JSON object.')
+
+
+def valid(form):
+    if not form.is_valid():
+        raise InvalidRequest('Please correct the highlighted fields.', dict(form.errors))
+    return form
+
+
+def integer(value, label, minimum=1, maximum=None):
+    try:
+        number = int(value)
+    except (ValueError, TypeError):
+        raise InvalidRequest(f'Invalid {label}.')
+    if number < minimum or (maximum is not None and number > maximum):
+        raise InvalidRequest(f'Invalid {label}.')
+    return number
+
+
+def filtered_branch(request, queryset, field):
+    branch = request.GET.get('branch')
+    if branch and branch != 'all':
+        queryset = queryset.filter(**{field: integer(branch, 'branch')})
+    return queryset
+
+
+def dates(request, queryset, field):
+    start, end = request.GET.get('from'), request.GET.get('to')
+    for key, value in [('gte', start), ('lte', end)]:
+        if value:
+            try:
+                parsed = date.fromisoformat(value)
+            except ValueError:
+                raise InvalidRequest('Use dates in YYYY-MM-DD format.')
+            queryset = queryset.filter(**{f'{field}__{key}': parsed})
+    if start and end and start > end:
+        raise InvalidRequest('Start date must be before the end date.')
+    return queryset
+
+
+def paginate(request, queryset, serialize):
+    size = integer(request.GET.get('page_size', 15), 'page size', maximum=100)
+    number = integer(request.GET.get('page', 1), 'page')
+    paginator = Paginator(queryset, size)
+    page = paginator.get_page(number)
+    return JsonResponse({'results': [serialize(row) for row in page], 'count': paginator.count,
+                         'page': page.number, 'page_size': size, 'total_pages': paginator.num_pages})
+
+
+def branch_data(branch):
+    if hasattr(branch, 'admins'):
+        admin = branch.admins[0] if branch.admins else None
+    else:
+        admin = branch.users.filter(role__organization=branch.organization, role__can_manage_users=True, is_active=True).order_by('pk').first()
+    return {'id': branch.pk, 'name': branch.name, 'code': branch.code, 'email': branch.email,
+            'phone': branch.phone, 'address': branch.address, 'manager_name': branch.manager_name,
+            'status': branch.status, 'employee_count': branch.employee_total if hasattr(branch, 'employee_total') else Employee.objects.filter(user__branch=branch).count(),
+            'admin': {'id': admin.pk, 'name': admin.get_full_name() or admin.username, 'username': admin.username, 'email': admin.email} if admin else None}
+
+
+def employee_data(employee):
+    user = employee.user
+    return {'id': employee.pk, 'employee_code': employee.employee_code, 'first_name': user.first_name,
+            'last_name': user.last_name, 'full_name': user.get_full_name() or user.username,
+            'email': user.email, 'username': user.username, 'user_id': user.pk,
+            'branch': {'id': user.branch_id, 'name': user.branch.name},
+            'role': {'id': user.role_id, 'name': user.role.name} if user.role_id else None,
+            'designation': {'id': employee.designation_id, 'name': employee.designation.name},
+            'phone': employee.phone, 'department': employee.department, 'joined_on': employee.joined_on,
+            'date_of_birth': employee.date_of_birth, 'daily_report_required': employee.daily_report_required,
+            'address': employee.address, 'status': 'Active' if user.is_active else 'Inactive'}
+
+
+@endpoint(['GET'])
+def bootstrap(request):
+    scope = request.scope
+    return JsonResponse({'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees, 'view_all_branches': scope.owner},
+                         'branches': list(scope.branches.order_by('name', 'pk').values('id', 'name', 'status')),
+                         'roles': list(scope.organization.roles.values('id', 'name', 'can_manage_users')),
+                         'designations': list(scope.organization.designations.values('id', 'name')),
+                         'employees': [{'id': e.pk, 'name': e.user.get_full_name() or e.user.username, 'user_id': e.user_id, 'branch_id': e.user.branch_id, 'status': 'Active' if e.user.is_active else 'Inactive'} for e in scope.employees.order_by('user__first_name', 'pk')]})
+
+
+@endpoint(['GET', 'POST'])
+def lookups(request, kind):
+    model = {'roles': Role, 'designations': Designation}.get(kind)
+    if model is None:
+        raise Http404
+    scope = request.scope
+    if request.method == 'GET':
+        return JsonResponse({'results': list(model.objects.filter(organization=scope.organization).values('id', 'name'))})
+    scope.require_manager()
+    data = body(request)
+    name = data.get('name')
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
+        raise InvalidRequest('Enter a name of 1-100 characters.')
+    manage = data.get('can_manage_users', False)
+    if not isinstance(manage, bool):
+        raise InvalidRequest('Administrator access must be true or false.')
+    if model is Role and manage:
+        scope.require_owner()
+    obj = model.objects.filter(organization=scope.organization, name__iexact=name.strip()).first()
+    if obj is None:
+        with transaction.atomic():
+            obj = model.objects.create(organization=scope.organization, name=name.strip(), **({'can_manage_users': manage} if model is Role else {}))
+    return JsonResponse({'id': obj.pk, 'name': obj.name}, status=201)
+
+
+def create_admin(scope, branch, data):
+    form = valid(AccountForm(data))
+    role = Role.objects.filter(organization=scope.organization, can_manage_users=True).first()
+    if role is None:
+        name = 'Branch Admin'
+        while Role.objects.filter(organization=scope.organization, name__iexact=name).exists():
+            name += ' (admin)'
+        role = Role.objects.create(organization=scope.organization, name=name, can_manage_users=True)
+    user = form.save(commit=False)
+    user.branch, user.role, user.is_organization_user = branch, role, False
+    user.save()
+    return user
+
+
+@endpoint(['GET', 'POST'])
+def branches(request):
+    scope = request.scope
+    if request.method == 'POST':
+        scope.require_owner()
+        data = body(request)
+        with transaction.atomic():
+            branch = valid(BranchDetailsForm(data, organization=scope.organization)).save()
+            if data.get('admin') is not None:
+                if not isinstance(data['admin'], dict):
+                    raise InvalidRequest('Provide administrator account details.')
+                create_admin(scope, branch, data['admin'])
+        return JsonResponse(branch_data(branch), status=201)
+    queryset = scope.branches.annotate(employee_total=Count('users__employee', distinct=True)).prefetch_related(Prefetch('users', queryset=User.objects.filter(role__organization=scope.organization, role__can_manage_users=True, is_active=True).order_by('pk'), to_attr='admins')).order_by('name', 'pk')
+    search = request.GET.get('search', '').strip()
+    if search:
+        queryset = queryset.filter(Q(name__icontains=search) | Q(code__icontains=search) | Q(address__icontains=search) | Q(manager_name__icontains=search) | Q(phone__icontains=search) | Q(email__icontains=search) | (Q(users__role__can_manage_users=True) & (Q(users__username__icontains=search) | Q(users__first_name__icontains=search) | Q(users__last_name__icontains=search)))).distinct()
+    queryset = filtered_branch(request, queryset, 'pk')
+    status = request.GET.get('status')
+    if status and status != 'all':
+        if status not in ('Active', 'Inactive'):
+            raise InvalidRequest('Invalid status.')
+        queryset = queryset.filter(status=status)
+    if request.GET.get('format') in ('csv', 'xlsx', 'print'):
+        rows = []
+        for branch in queryset:
+            record = branch_data(branch)
+            rows.append([branch.name, branch.code, branch.address, branch.phone, record['admin']['username'] if record['admin'] else '', branch.status, record['employee_count']])
+        return export_response(request, 'Branches', ['Name', 'Code', 'Address', 'Phone', 'Admin username', 'Status', 'Employees'], rows)
+    return paginate(request, queryset, branch_data)
+
+
+@endpoint(['GET', 'PATCH'])
+def branch_detail(request, pk):
+    scope = request.scope
+    branch = get_object_or_404(scope.branches, pk=pk)
+    if request.method == 'PATCH':
+        scope.require_owner()
+        data = body(request)
+        initial = {name: getattr(branch, name) for name in BranchDetailsForm._meta.fields}
+        initial.update(data)
+        with transaction.atomic():
+            branch = valid(BranchDetailsForm(initial, organization=scope.organization, instance=branch)).save()
+    return JsonResponse(branch_data(branch))
+
+
+@endpoint(['POST'])
+def branch_admin(request, pk):
+    request.scope.require_owner()
+    branch = get_object_or_404(request.scope.branches, pk=pk)
+    with transaction.atomic():
+        create_admin(request.scope, branch, body(request))
+    return JsonResponse(branch_data(branch), status=201)
+
+
+def employee_queryset(request):
+    queryset = request.scope.employees.order_by('user__first_name', 'user__last_name', 'pk')
+    queryset = filtered_branch(request, queryset, 'user__branch_id')
+    search = request.GET.get('search', '').strip()
+    if search:
+        queryset = queryset.annotate(display_name=Concat('user__first_name', Value(' '), 'user__last_name')).filter(Q(display_name__icontains=search) | Q(user__first_name__icontains=search) | Q(user__last_name__icontains=search) | Q(user__username__icontains=search) | Q(user__email__icontains=search) | Q(employee_code__icontains=search) | Q(phone__icontains=search) | Q(designation__name__icontains=search) | Q(department__icontains=search))
+    status = request.GET.get('status')
+    if status and status != 'all':
+        if status not in ('Active', 'Inactive'):
+            raise InvalidRequest('Invalid status.')
+        queryset = queryset.filter(user__is_active=status == 'Active')
+    required = request.GET.get('required')
+    if required and required != 'all':
+        if required not in ('true', 'false'):
+            raise InvalidRequest('Invalid daily report filter.')
+        queryset = queryset.filter(daily_report_required=required == 'true')
+    if request.GET.get('designation') and request.GET['designation'] != 'all':
+        queryset = queryset.filter(designation_id=integer(request.GET['designation'], 'designation'))
+    if request.GET.get('department'):
+        queryset = queryset.filter(department__icontains=request.GET['department'])
+    if request.GET.get('birthday') == 'true':
+        queryset = queryset.exclude(date_of_birth__isnull=True)
+    if request.GET.get('month'):
+        queryset = queryset.filter(date_of_birth__month=integer(request.GET['month'], 'month', maximum=12))
+    return dates(request, queryset, 'joined_on')
+
+
+def save_employee(request, employee=None):
+    scope = request.scope
+    scope.require_manager()
+    data = body(request)
+    if employee:
+        initial = {name: getattr(employee, name) for name in EmployeeDetailsForm._meta.fields}
+        initial.update({'branch': employee.user.branch_id, 'role': employee.user.role_id,
+                        'first_name': employee.user.first_name, 'last_name': employee.user.last_name,
+                        'email': employee.user.email, 'status': 'Active' if employee.user.is_active else 'Inactive'})
+        initial.update(data)
+        data = initial
+    # All account/profile changes commit together or not at all.
+    with transaction.atomic():
+        form = valid(EmployeeDetailsForm(data, instance=employee, branches=scope.branches, organization=scope.organization))
+        if employee:
+            user = employee.user
+            if user.is_superuser or user.is_staff or (not scope.owner and user.pk == scope.organization.owner_id):
+                raise PermissionDenied
+        elif data.get('existing_user'):
+            user = get_object_or_404(User.objects.filter(branch__in=scope.branches, is_superuser=False, is_staff=False, employee__isnull=True).exclude(pk=scope.organization.owner_id), pk=integer(data['existing_user'], 'existing user'))
+            if user.branch_id != form.cleaned_data['branch'].pk:
+                raise InvalidRequest('The selected account must belong to the employee branch.')
+        else:
+            user = valid(AccountForm(data)).save(commit=False)
+        for name in ['first_name', 'last_name', 'email']:
+            setattr(user, name, form.cleaned_data[name])
+        user.branch, user.role = form.cleaned_data['branch'], form.cleaned_data['role']
+        user.is_active = form.cleaned_data['status'] == 'Active'
+        user.is_organization_user = bool(user.pk == scope.organization.owner_id and user.is_organization_user)
+        user.save()
+        employee = form.save(commit=False)
+        employee.user = user
+        employee.full_clean()
+        employee.save()
+    return employee
+
+
+@endpoint(['GET', 'POST'])
+def employees(request):
+    if request.method == 'POST':
+        return JsonResponse(employee_data(save_employee(request)), status=201)
+    queryset = employee_queryset(request)
+    if request.GET.get('format') in ('csv', 'xlsx', 'print'):
+        return export_response(request, 'Employees', ['Code', 'Name', 'Branch', 'Designation', 'Department', 'Phone', 'Email', 'Username', 'Joining date', 'Birthday', 'Daily report required', 'Status'],
+                               ([row.employee_code, row.user.get_full_name() or row.user.username, row.user.branch.name, row.designation.name, row.department, row.phone, row.user.email, row.user.username, row.joined_on, row.date_of_birth, 'Yes' if row.daily_report_required else 'No', 'Active' if row.user.is_active else 'Inactive'] for row in queryset))
+    return paginate(request, queryset, employee_data)
+
+
+@endpoint(['GET', 'PATCH'])
+def employee_detail(request, pk):
+    employee = get_object_or_404(request.scope.employees, pk=pk)
+    if request.method == 'PATCH':
+        employee = save_employee(request, employee)
+    return JsonResponse(employee_data(employee))
+
+
+@endpoint(['GET'])
+def available_users(request):
+    request.scope.require_manager()
+    users = User.objects.filter(branch__in=request.scope.branches, employee__isnull=True, is_staff=False, is_superuser=False).exclude(pk=request.scope.organization.owner_id).order_by('username')
+    return JsonResponse({'results': list(users.values('id', 'username', 'first_name', 'last_name', 'email', 'branch_id'))})
+
+
+def report_data(report):
+    data = {'id': report.pk, 'employee_id': report.employee_id,
+            'employee_name': report.employee.user.get_full_name() or report.employee.user.username,
+            'branch_id': report.branch_id, 'branch_name': report.branch.name,
+            'date': report.date, 'submitted_at': report.submitted_at}
+    fields = ['work_completed', 'work_pending', 'remarks'] if isinstance(report, DailyReport) else ['customer_or_org', 'location', 'purpose', 'work_details', 'outcome', 'next_follow_up']
+    data.update({name: getattr(report, name) for name in fields})
+    return data
+
+
+def report_config(kind):
+    if kind == 'daily':
+        return DailyReport, DailyReportForm, ['work_completed', 'work_pending', 'remarks']
+    if kind == 'field':
+        return FieldReport, FieldReportForm, ['customer_or_org', 'location', 'purpose', 'work_details', 'outcome', 'next_follow_up']
+    raise Http404
+
+
+@endpoint(['GET', 'POST'])
+def reports(request, kind):
+    model, form_class, fields = report_config(kind)
+    scope = request.scope
+    if request.method == 'POST':
+        employees = scope.employees if scope.manage_employees else scope.employees.filter(user=request.user)
+        form = valid(form_class(body(request), employees=employees))
+        with transaction.atomic():
+            report = form.save(commit=False)
+            report.branch = report.employee.user.branch
+            report.full_clean()
+            report.save()
+        return JsonResponse(report_data(report), status=201)
+    queryset = model.objects.filter(branch__in=scope.branches).select_related('employee__user', 'branch').order_by('-date', '-pk')
+    queryset = filtered_branch(request, queryset, 'branch_id')
+    queryset = dates(request, queryset, 'date')
+    if request.GET.get('employee') and request.GET['employee'] != 'all':
+        queryset = queryset.filter(employee_id=integer(request.GET['employee'], 'employee'))
+    search = request.GET.get('search', '').strip()
+    if search:
+        queryset = queryset.annotate(display_name=Concat('employee__user__first_name', Value(' '), 'employee__user__last_name'))
+        condition = Q(display_name__icontains=search) | Q(employee__user__first_name__icontains=search) | Q(employee__user__last_name__icontains=search)
+        for field in fields:
+            if field != 'next_follow_up':
+                condition |= Q(**{f'{field}__icontains': search})
+        queryset = queryset.filter(condition)
+    if request.GET.get('format') in ('csv', 'xlsx', 'print'):
+        return export_response(request, kind.title() + ' Reports', ['Employee', 'Branch', 'Date', *[field.replace('_', ' ').title() for field in fields]],
+                               ([report.employee.user.get_full_name() or report.employee.user.username, report.branch.name, report.date, *[getattr(report, field) for field in fields]] for report in queryset))
+    return paginate(request, queryset, report_data)
+
+
+@endpoint(['PATCH', 'DELETE'])
+def report_detail(request, kind, pk):
+    model, form_class, fields = report_config(kind)
+    scope = request.scope
+    report = get_object_or_404(model.objects.filter(branch__in=scope.branches), pk=pk)
+    if not scope.manage_employees and report.employee.user_id != request.user.pk:
+        raise PermissionDenied
+    if request.method == 'DELETE':
+        report.delete()
+        return JsonResponse({'deleted': True})
+    data = {name: getattr(report, name) for name in fields}
+    data.update({'employee': report.employee_id, 'date': report.date})
+    incoming = body(request)
+    if 'employee' in incoming and str(incoming['employee']) != str(report.employee_id):
+        raise InvalidRequest('A submitted report cannot be moved to another employee.')
+    data.update(incoming)
+    with transaction.atomic():
+        report = valid(form_class(data, employees=Employee.objects.filter(pk=report.employee_id), instance=report)).save(commit=False)
+        report.full_clean()
+        report.save()
+    return JsonResponse(report_data(report))
+
+
+@endpoint(['GET'])
+def missing_reports(request):
+    try:
+        day = date.fromisoformat(request.GET.get('date', timezone.localdate().isoformat()))
+    except ValueError:
+        raise InvalidRequest('Use a date in YYYY-MM-DD format.')
+    queryset = request.scope.employees.filter(user__is_active=True, daily_report_required=True).filter(Q(joined_on__isnull=True) | Q(joined_on__lte=day)).exclude(pk__in=DailyReport.objects.filter(date=day, branch_id=F('employee__user__branch_id')).values('employee_id')).order_by('user__first_name', 'pk')
+    queryset = filtered_branch(request, queryset, 'user__branch_id')
+    if request.GET.get('employee') and request.GET['employee'] != 'all':
+        queryset = queryset.filter(pk=integer(request.GET['employee'], 'employee'))
+    if request.GET.get('format') in ('csv', 'xlsx', 'print'):
+        return export_response(request, 'Missing Daily Reports', ['Employee', 'Branch', 'Date'], ([row.user.get_full_name() or row.user.username, row.user.branch.name, day] for row in queryset))
+    return paginate(request, queryset, lambda row: {'id': row.pk, 'employee_name': row.user.get_full_name() or row.user.username, 'branch_name': row.user.branch.name, 'date': day})

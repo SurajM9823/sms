@@ -20,6 +20,8 @@ class Branch(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='branches')
     name = models.CharField(max_length=200)
     code = models.SlugField(max_length=30)
+    status = models.CharField(max_length=8, choices=[('Active', 'Active'), ('Inactive', 'Inactive')], default='Active')
+    manager_name = models.CharField(max_length=150, blank=True)
     email = models.EmailField(blank=True)
     phone = models.CharField(max_length=30, blank=True)
     address = models.TextField(blank=True)
@@ -57,6 +59,10 @@ class Designation(models.Model):
 
 
 class Employee(models.Model):
+    employee_code = models.CharField(max_length=30, blank=True)
+    department = models.CharField(max_length=100, blank=True)
+    date_of_birth = models.DateField(null=True, blank=True)
+    daily_report_required = models.BooleanField(default=True)
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='employee')
     designation = models.ForeignKey(Designation, on_delete=models.PROTECT)
     phone = models.CharField(max_length=30, blank=True)
@@ -65,8 +71,40 @@ class Employee(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
+        if not self.user_id or not self.designation_id:
+            return
         if not self.user.branch_id or self.designation.organization_id != self.user.branch.organization_id:
             raise ValidationError("Employee designation must belong to the user's branch organization.")
 
     def __str__(self):
         return self.user.get_full_name() or self.user.username
+
+
+class DailyReport(models.Model):
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='daily_reports')
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='daily_reports')
+    date = models.DateField()
+    work_completed = models.TextField()
+    work_pending = models.TextField(blank=True)
+    remarks = models.TextField(blank=True)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-pk']
+        constraints = [models.UniqueConstraint(fields=['employee', 'branch', 'date'], name='unique_employee_daily_report')]
+
+
+class FieldReport(models.Model):
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='field_reports')
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='field_reports')
+    date = models.DateField()
+    customer_or_org = models.CharField(max_length=200)
+    location = models.CharField(max_length=200)
+    purpose = models.CharField(max_length=200)
+    work_details = models.TextField()
+    outcome = models.TextField(blank=True)
+    next_follow_up = models.DateField(null=True, blank=True)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-pk']

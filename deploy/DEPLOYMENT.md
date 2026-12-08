@@ -150,10 +150,10 @@ References: [Django deployment checklist](https://docs.djangoproject.com/en/5.2/
 
 Deploy the backend changes containing `organizations/auth_api.py` and the `/api/auth/` routes, then use the existing backend update process. No database migration is needed for these authentication endpoints.
 
-Build the sibling `sms-front` project with Node 24:
+Build the sibling `sms_font` project with Node 24:
 
 ```bash
-cd /path/to/sms-front
+cd /path/to/sms_font
 npm ci
 npm run lint
 npm run build
@@ -168,4 +168,4 @@ sudo systemctl reload nginx
 
 Open https://sms.startupghar.com/ and sign in using an existing branch or organization account. Profile is available in the sidebar and user menu. Authentication uses same-origin HttpOnly Django session cookies and CSRF protection. All authenticated roles can open React pages; existing Django management restrictions remain enforced.
 
-Verify `/api/auth/me/` returns JSON 401 when signed out, then verify login, refresh, profile and logout in the browser. See `sms-front/README.md` for request/response documentation. Other operational frontend forms are still browser-local and are not backed by Django APIs.
+Verify `/api/auth/me/` returns JSON 401 when signed out, then verify login, refresh, profile and logout in the browser. See `sms_font/README.md` for request/response documentation. Branches, employees and work reports now use the workspace API; deploy migrations 0003 and 0004 before the new frontend. Customer, sales and SMS forms remain browser-local. See WORKSPACE_API.md for the endpoint and permission documentation.

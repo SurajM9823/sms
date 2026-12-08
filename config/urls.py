@@ -1,9 +1,20 @@
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
-from organizations import views, auth_api
+from organizations import views, auth_api, workspace_api
 
 backend_patterns = [
+    path('workspace/bootstrap/', workspace_api.bootstrap),
+    path('workspace/lookups/<str:kind>/', workspace_api.lookups),
+    path('workspace/branches/', workspace_api.branches),
+    path('workspace/branches/<int:pk>/', workspace_api.branch_detail),
+    path('workspace/branches/<int:pk>/admins/', workspace_api.branch_admin),
+    path('workspace/employees/', workspace_api.employees),
+    path('workspace/employees/<int:pk>/', workspace_api.employee_detail),
+    path('workspace/available-users/', workspace_api.available_users),
+    path('workspace/reports/missing/', workspace_api.missing_reports),
+    path('workspace/reports/<str:kind>/', workspace_api.reports),
+    path('workspace/reports/<str:kind>/<int:pk>/', workspace_api.report_detail),
     path('auth/csrf/', auth_api.csrf, name='auth_csrf'),
     path('auth/login/', auth_api.sign_in, name='auth_login'),
     path('auth/me/', auth_api.me, name='auth_me'),
