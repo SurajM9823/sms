@@ -2,12 +2,24 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 
 
+class CustomerType(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='customer_types')
+    name = models.CharField(max_length=80)
+
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_customer_type_name_per_org')]
+
+    def __str__(self):
+        return self.name
+
+
 class Customer(models.Model):
     organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='customers')
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='customers')
     name = models.CharField(max_length=200)
     mobile = models.CharField(max_length=10)
-    customer_type = models.CharField(max_length=20, choices=[(v, v) for v in ['Homeowner', 'Contractor', 'Architect', 'Business']], default='Homeowner')
+    customer_type = models.CharField(max_length=80, default='Homeowner')
     company = models.CharField(max_length=200, blank=True)
     email = models.EmailField(blank=True)
     address = models.CharField(max_length=500, blank=True)
@@ -30,6 +42,95 @@ class Customer(models.Model):
 
     def __str__(self):
         return f'{self.name} ({self.mobile})'
+
+class Inquiry(models.Model):
+    SOURCES = [(value, value) for value in ['Showroom visit', 'Phone inquiry', 'Website / Social media', 'Employee reference', 'Employee site visit', 'Other']]
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='inquiries')
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='inquiries')
+    registered_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='registered_inquiries')
+    assigned_employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='inquiries')
+    source = models.CharField(max_length=30, choices=SOURCES)
+    interested_in = models.CharField(max_length=200, blank=True)
+    requirements = models.TextField(max_length=4000)
+    estimated_value = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    next_follow_up = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=30, default='New Inquiry', editable=False)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def initial_activity(self):
+        return self.activity_entries.get(is_initial=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['branch', 'request_id'], name='unique_branch_inquiry_request')]
+
+
+class CustomerActivity(models.Model):
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='activities')
+    inquiry = models.ForeignKey(Inquiry, on_delete=models.PROTECT, related_name='activity_entries')
+    is_initial = models.BooleanField(default=True)
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='customer_activities')
+    recorded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='customer_activities')
+    activity_type = models.CharField(max_length=30)
+    notes = models.TextField(max_length=4000)
+    occurred_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-occurred_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['inquiry'], condition=models.Q(is_initial=True), name='unique_initial_inquiry_activity')]
+
+
+class FollowUp(models.Model):
+    ACTIONS = [(v, v) for v in ['Call', 'Showroom meeting', 'Site visit', 'Send quotation', 'Measurement', 'Other']]
+    OUTCOMES = [(v, v) for v in ['Customer interested', 'Wants more time', 'Needs site visit', 'Quotation required', 'Purchased', 'Not interested', 'Other']]
+    inquiry = models.ForeignKey(Inquiry, on_delete=models.PROTECT, related_name='follow_ups')
+    action = models.CharField(max_length=30, choices=ACTIONS)
+    due_at = models.DateTimeField(db_index=True)
+    priority = models.CharField(max_length=6, choices=[(v, v) for v in ['High', 'Medium', 'Low']], default='Medium')
+    assigned_employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='follow_ups')
+    notes = models.TextField(max_length=2000, blank=True)
+    created_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='created_follow_ups')
+    created_at = models.DateTimeField(auto_now_add=True)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64, editable=False)
+    previous = models.OneToOneField('self', null=True, blank=True, on_delete=models.PROTECT, related_name='next_action')
+    status = models.CharField(max_length=9, default='Pending', editable=False)
+    outcome = models.CharField(max_length=30, choices=OUTCOMES, blank=True)
+    outcome_notes = models.TextField(max_length=2000, blank=True)
+    completed_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='completed_follow_ups')
+    completed_at = models.DateTimeField(null=True, blank=True)
+    completion_fingerprint = models.CharField(max_length=64, blank=True, editable=False)
+    version = models.PositiveIntegerField(default=0)
+    cancelled_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='cancelled_follow_ups')
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancellation_reason = models.TextField(max_length=2000, blank=True)
+
+    class Meta:
+        ordering = ['due_at', 'pk']
+        constraints = [models.UniqueConstraint(fields=['inquiry', 'request_id'], name='unique_inquiry_follow_up_request')]
+
+
+class FollowUpChange(models.Model):
+    follow_up = models.ForeignKey(FollowUp, on_delete=models.PROTECT, related_name='changes')
+    kind = models.CharField(max_length=11, choices=[('Rescheduled', 'Rescheduled'), ('Cancelled', 'Cancelled')])
+    old_due_at = models.DateTimeField()
+    new_due_at = models.DateTimeField()
+    old_status = models.CharField(max_length=9)
+    new_status = models.CharField(max_length=9)
+    reason = models.TextField(max_length=2000)
+    changed_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='follow_up_changes')
+    changed_at = models.DateTimeField(auto_now_add=True)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        ordering = ['changed_at', 'pk']
+        constraints = [models.UniqueConstraint(fields=['follow_up', 'request_id'], name='unique_follow_up_change_request')]
+
 
 class User(AbstractUser):
     branch = models.ForeignKey('Branch', null=True, blank=True, on_delete=models.PROTECT, related_name='users')

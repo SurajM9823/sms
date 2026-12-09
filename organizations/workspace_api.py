@@ -158,6 +158,7 @@ def bootstrap(request):
     scope = request.scope
     return JsonResponse({'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees, 'view_all_branches': scope.owner},
                          'branches': list(scope.branches.order_by('name', 'pk').values('id', 'name', 'status')),
+                         'customer_branches': list(scope.organization.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'roles': list(scope.organization.roles.values('id', 'name', 'can_manage_users')),
                          'designations': list(scope.organization.designations.values('id', 'name')),
                          'employees': [{'id': e.pk, 'name': e.user.get_full_name() or e.user.username, 'user_id': e.user_id, 'branch_id': e.user.branch_id, 'status': 'Active' if e.user.is_active else 'Inactive'} for e in scope.employees.order_by('user__first_name', 'pk')]})

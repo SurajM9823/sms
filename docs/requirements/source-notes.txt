@@ -1,0 +1,791 @@
+First, don't worry. Your notes are not as confusing as you think. In fact, I can see a fairly clear business requirement behind them.
+
+What you are describing is not simply an SMS system or a customer registration system. It is a **Showroom Management System combining CRM + Project Tracking + Follow-up Management + SMS Automation + HRM**.
+
+Imagine a large showroom selling:
+
+- Kitchen products and fittings.
+- Bathroom products and sanitaryware.
+- Tiles and flooring.
+- Interior and construction-related materials.
+- Other home furnishing and building products.
+
+A customer might first call the showroom, visit the showroom, ask for a quotation, invite an employee to inspect their site, consult an architect, start a project, purchase products, and eventually complete the project.
+
+**The system should track that entire customer journey from the first inquiry to project completion.**
+
+The most important thing: Don't create separate customer records for every activity. Create one central customer profile, and record all activities under that profile.
+
+# **1. The complete system structure**
+
+I recommend dividing the system into these modules:
+
+# **Showroom Business Management**
+
+**CRM**
+
+Customers, inquiries, visits and relationships
+
+**Project Management**
+
+Project stages, value, progress and reports
+
+**SMS Automation**
+
+Notifications, reminders and customer messages
+
+**HRM**
+
+Employees, attendance, tasks and performance
+
+**Reports & Analytics**
+
+Conversions, follow-ups, sales and performance
+
+**Administration**
+
+Branches, permissions, custom fields and settings
+
+One important boundary: Since the client already has separate accounting and inventory software, don't try to rebuild those systems. Your CRM can record sales summaries, project values and purchase history without becoming a POS or inventory application.
+
+This is also an important distinction from the narrower seven-purpose SMS brief you had previously discussed: the requirements you are describing now represent a broader CRM and business management product.&#x20;
+
+# **2. The most important module: Customer management (CRM)**
+
+This is where I would spend the most design effort.
+
+## **A. One customer registration page**
+
+You mentioned something very important: sometimes a customer visits, sometimes they just call, sometimes the showroom contacts them, and sometimes an employee visits their construction site.
+
+So don't make separate registration pages for each situation.
+
+Create one customer registration page.
+
+**New Customer / Inquiry**
+
+Suggested UI
+
+CUSTOMER INFORMATION
+
+Customer name \*
+
+Mobile number \*
+
+Email
+
+Customer typeSelect...
+
+HOW DID THE CUSTOMER CONNECT?
+
+Showroom visit
+
+Phone inquiry
+
+Website / Social media
+
+Employee reference
+
+Employee visited customer site
+
+Other
+
+INQUIRY DETAILS
+
+Interested inSelect
+
+Assigned employeeAssign
+
+Estimated project value
+
+Next follow-up dateSelect date...
+
+Customer requirements / notes
+
+The first interaction is automatically recorded as an activity when the customer is registered. Record a showroom visit only when a real visit happened.
+
+Register customer (UI example)Illustrative layout, not a working registration form.
+
+**Important logic:**
+
+- Customer calls → create customer and record phone inquiry.
+- Customer visits showroom → create customer and record showroom visit.
+- Employee visits construction site → create customer and record field visit.
+- Customer contacts through social media → create customer and record the source.
+- Existing customer returns → don't register again; add a new activity to their existing profile.
+
+This avoids duplicate records and gives you a proper history.
+
+## **B. Customer profile: everything in one place**
+
+Once registered, every customer should have a detailed profile with tabs.
+
+**Customer Profile**
+
+# **Customer A**
+
+CUS-00125 · Individual customer
+
+Active
+
+Mobile
+
+**98XXXXXXXX**
+
+Assigned employee
+
+**Employee A**
+
+Customer source
+
+**Showroom visit**
+
+Projects
+
+**2 projects**
+
+# **5**
+
+Activities
+
+# **3**
+
+Follow-ups
+
+# **1**
+
+Sales
+
+**Profile sections**
+
+- Overview – customer information and current status.
+- Activity History – every call, visit, meeting and interaction.
+- Inquiries – all requirements and interested products.
+- Projects – ongoing and completed projects.
+- Follow-ups – previous and upcoming follow-ups.
+- Sales History – sales transactions and values.
+- Documents – quotations, drawings and attachments.
+
+This becomes the central source of information about the customer.
+
+# **3. Inquiry and follow-up management**
+
+This is probably one of the most valuable features you can offer.
+
+A customer inquiry doesn't necessarily mean a sale. The customer may take weeks or months to decide.
+
+You need an inquiry lifecycle.
+
+## **Inquiry lifecycle**
+
+1. **New Inquiry**
+
+   Customer contacts the showroom or is identified by an employee.
+2. **Contacted**
+
+   Employee contacts the customer and understands requirements.
+3. **Requirement Collected**
+
+   Product category, project details and estimated budget.
+4. **Site Visit / Measurement**
+
+   If necessary, an employee or architect visits the site.
+5. **Quotation / Proposal**
+
+   Quotation prepared in the existing accounting or quotation system; CRM can store its reference and status.
+6. **Follow-up / Negotiation**
+
+   Regular follow-up until the customer decides.
+7. **Converted / Won**
+
+   Customer confirms the purchase or project.
+8. **Lost / Not Interested / On Hold**
+
+   Record why the inquiry did not convert.
+
+### **Follow-up functionality**
+
+For every inquiry, provide:
+
+- Next action: Call, visit, send quotation, meeting, measurement, etc.
+- Next follow-up date and time.
+- Assigned employee.
+- Follow-up priority: High, Medium, Low.
+- Follow-up notes.
+- Previous follow-up history.
+- Reminder notifications.
+- Overdue follow-up alerts.
+
+**One feature I strongly recommend:** Don't allow an employee to simply mark a follow-up as completed without recording the outcome.
+
+For example:
+
+| Follow-up outcome   | Next step               |
+| ------------------- | ----------------------- |
+| Customer interested | Schedule next follow-up |
+| Wants more time     | Set future date         |
+| Needs site visit    | Create site visit task  |
+| Quotation required  | Create quotation task   |
+| Purchased           | Mark converted          |
+| Not interested      | Record lost reason      |
+
+This is what makes CRM useful rather than just a customer database.
+
+# **4. Project management – a separate important module**
+
+Your notes mention construction phases, architects, project values, project progress and final project reports.
+
+I think the showroom needs a dedicated Project Management section.
+
+A customer can have multiple projects. For example, the same person may have a new house, a bathroom renovation and a kitchen renovation.
+
+## **A. Project registration**
+
+Suggested fields:
+
+| Field               | Purpose                                |
+| ------------------- | -------------------------------------- |
+| Project name        | Project identification                 |
+| Customer            | Link existing customer                 |
+| Project location    | Site address                           |
+| Project type        | Residential, commercial, renovation    |
+| Construction stage  | Current construction phase             |
+| Architect           | Assigned architect                     |
+| Project manager     | Responsible employee                   |
+| Estimated value     | Expected project value                 |
+| Expected completion | Target completion date                 |
+| Project status      | Planned, running, completed, cancelled |
+
+## **B. Construction stages**
+
+You mentioned needing different phases of construction. You could offer configurable stages such as:
+
+## **Construction stage tracking**
+
+1
+
+Planning & Design
+
+Configurable
+
+2
+
+Foundation
+
+Configurable
+
+3
+
+Structure / Framing
+
+Configurable
+
+4
+
+Roofing & Walls
+
+Configurable
+
+5
+
+Plumbing & Electrical
+
+Configurable
+
+6
+
+Flooring & Tiling
+
+Configurable
+
+7
+
+Kitchen & Bathroom Installation
+
+Configurable
+
+8
+
+Interior Finishing
+
+Configurable
+
+9
+
+Final Handover
+
+Configurable
+
+These are suggested example stages, not mandatory stages for every project.
+
+The administrator should be able to create, edit, reorder and disable stages because not every project follows the same construction sequence.
+
+## **C. Project assignment**
+
+A project should be assignable to multiple people:
+
+- Architect.
+- Salesperson.
+- Site supervisor.
+- Project coordinator.
+- Other employees.
+
+You also mentioned reassigning tasks after reverification.
+
+I would implement this workflow:
+
+1. Employee completes assigned task.
+2. Supervisor verifies the work.
+3. If rejected, task returns for correction.
+4. Task can be reassigned to another employee.
+5. Every reassignment is recorded with the reason, date and responsible person.
+
+## **D. Project reports**
+
+You should offer:
+
+- Total registered projects.
+- Total running projects.
+- Completed projects.
+- On-hold projects.
+- Cancelled projects.
+- Project-wise estimated value.
+- Project-wise actual sales value.
+- Projects assigned to each architect.
+- Projects assigned to each employee.
+- Projects by construction stage.
+- Delayed projects.
+- Final project completion report.
+
+### **Project sorting**
+
+Allow sorting and filtering by:
+
+- Highest project value.
+- Lowest project value.
+- Newest project.
+- Oldest project.
+- Completion date.
+- Construction stage.
+- Architect.
+- Assigned employee.
+- Branch.
+- Project status.
+
+**An important distinction:** Estimated project value and actual sales value must be different fields. A project worth NPR 50 lakh doesn't mean the showroom has sold NPR 50 lakh worth of materials.
+
+# **5. Custom fields and custom forms**
+
+This is one of your strongest ideas from the notes:
+
+> The administrator should be able to create their own forms, add custom fields and generate reports from them.
+
+I recommend building a dedicated **Custom Fields & Forms Builder**.
+
+For example, the administrator can create a form called "Site Visit Report".
+
+**Site Visit Report**
+
+Example form
+
+Site conditionSelect condition
+
+Interested categoriesSelect categories
+
+Site measurement completed?
+
+Yes
+
+No
+
+Expected budget
+
+Site observations
+
+Illustrative example of an administrator-created form.
+
+The form builder should support:
+
+- Short text.
+- Long text.
+- Number and currency.
+- Date and time.
+- Dropdown.
+- Multiple selection.
+- Yes/No.
+- File and image attachments.
+- Required and optional fields.
+- Field ordering.
+- Custom reports using these fields.
+
+The most important technical requirement: custom fields should be reportable and filterable, not merely displayed on the form.
+
+# **6. Employee management and HRM**
+
+You mentioned HRM, staff reporting, daily reports and fieldwork.
+
+I would divide this into four areas.
+
+### **A. Employee management**
+
+- Employee registration and profile.
+- Department and designation.
+- Branch assignment.
+- Role and permissions.
+- Joining date and employment status.
+- Birthday and anniversary reminders.
+- Assigned architect / salesperson / supervisor designation.
+
+### **B. Daily work reports**
+
+Each employee should be able to submit a daily report.
+
+For example:
+
+| Report field | Example                        |
+| ------------ | ------------------------------ |
+| Employee     | Ram                            |
+| Date         | 8 December                     |
+| Work type    | Customer follow-up             |
+| Customer     | Customer A                     |
+| Activity     | Called customer                |
+| Outcome      | Interested                     |
+| Next action  | Site visit                     |
+| Next date    | 10 December                    |
+| Remarks      | Customer requested measurement |
+
+Also support fieldwork reports, site visits, meetings, completed tasks and attachments.
+
+### **C. Employee task management**
+
+- Admin assigns tasks.
+- Employee receives notification.
+- Employee accepts or starts the task.
+- Employee updates progress.
+- Employee submits completed work.
+- Supervisor verifies.
+- Supervisor approves or returns for correction.
+- Reassignment with reason and history.
+
+### **D. Employee performance reports**
+
+You specifically mentioned comparing employees across different date ranges. This is an excellent requirement.
+
+Reports should include:
+
+| Performance indicator    | What it measures            |
+| ------------------------ | --------------------------- |
+| Total assigned inquiries | Workload                    |
+| Total follow-ups         | Follow-up activity          |
+| Completed follow-ups     | Work completed              |
+| Overdue follow-ups       | Missed deadlines            |
+| Site visits              | Field activity              |
+| Total projects handled   | Project workload            |
+| Converted customers      | Successful conversions      |
+| Conversion percentage    | Inquiry-to-sale performance |
+| Lost inquiries           | Unsuccessful conversions    |
+
+For conversion rate, use:
+
+\\[ \text{Conversion Rate} = \frac{\text{Converted Inquiries}}{\text{Eligible Inquiries}} \times 100 \\]
+
+Always define the reporting period and exclude inquiries that are still open from the denominator when measuring finalized outcomes. You can also report the open inquiry rate separately.
+
+# **7. Reports and analytics – the most valuable selling point**
+
+Your notes mention:
+
+- Total project count.
+- Running project count.
+- Final project report.
+- Employee-wise reporting.
+- Architect-wise reporting.
+- Follow-up conversion.
+- Reasons for missed conversions.
+- Percentage of completed work.
+- Different date ranges.
+
+I would build a central Reports & Analytics module.
+
+## **Management Dashboard**
+
+ILLUSTRATIVE DATA
+
+Registered inquiries
+
+# **450**
+
+Selected period
+
+Converted inquiries
+
+# **135**
+
+30% conversion
+
+Running projects
+
+# **28**
+
+Completed projects
+
+# **17**
+
+Pending follow-ups
+
+# **42**
+
+Overdue follow-ups
+
+# **9**
+
+**Inquiry conversion**
+
+Illustrative inquiry outcomes.
+
+050100150200ConvertedOpenLostOn hold
+
+**Follow-up performance**
+
+03570105140CompletedPendingOverdue
+
+All figures and charts are sample data to illustrate the proposed dashboard.
+
+### **Reports you should provide**
+
+| Report               | Filters                    |
+| -------------------- | -------------------------- |
+| Customer report      | Date, branch, source       |
+| Inquiry report       | Status, employee, category |
+| Follow-up report     | Date, employee, outcome    |
+| Conversion report    | Employee, branch, period   |
+| Lost customer report | Reason, employee, category |
+| Project report       | Stage, architect, value    |
+| Employee report      | Employee, department, date |
+| Site visit report    | Employee, location, date   |
+| Sales report         | Branch, employee, date     |
+
+### **A particularly useful feature: Why are inquiries being lost?**
+
+Don't just display the number of lost inquiries.
+
+Ask the employee to select a reason when marking an inquiry as lost:
+
+- Price too high.
+- Customer chose a competitor.
+- Project cancelled.
+- Customer postponed the project.
+- Product unavailable.
+- Customer stopped responding.
+- Poor follow-up.
+- Other.
+
+Then management can see which reasons are most common and take action.
+
+Also, let management compare:
+
+- Employee A versus Employee B.
+- This month versus last month.
+- This year versus last year.
+- Branch A versus Branch B.
+- Architect-wise project performance.
+
+# **8. SMS automation and notifications**
+
+Don't make SMS a separate isolated tool. Make it work with CRM, projects and HRM.
+
+| Trigger                   | Automated action               |
+| ------------------------- | ------------------------------ |
+| New customer registration | Welcome SMS, if enabled        |
+| Showroom visit completed  | Thank-you SMS                  |
+| Purchase recorded         | Purchase confirmation SMS      |
+| Follow-up approaching     | Employee reminder              |
+| Follow-up overdue         | Employee and supervisor alert  |
+| Birthday                  | Employee birthday SMS          |
+| Project milestone         | Assigned employee notification |
+| Task assigned             | Employee notification          |
+| Task overdue              | Supervisor notification        |
+
+Important distinction:
+
+- SMS goes to customers or employees where appropriate.
+- In-app notifications go to system users.
+- Reminders should not automatically send customers messages unless that communication rule is configured.
+
+Also provide SMS templates, delivery status, failed SMS records, scheduling and communication history.
+
+# **9. What I would add beyond your original notes**
+
+These features can make the product considerably more useful.
+
+[Freshsales: Streamlined Sales CRM Solution | Freshworks](https://images.openai.com/static-rsc-4/CohP-r03IOJyA5bwrmu9p1Ge9vmp05KZ3ILM-95cdv12p_pgvqzaQfKN5eekKISVOrqaj5rN-FS6ddZaqS3KQAKs5rtRIYl2KT1BSv6oUhSgghcWO2HV7I_vbu2uoPsqwk0IzHdVC4yULP7PbEKb8QWjCOv42f9A-qhooUXSxMc?purpose=inline)
+
+**1. Complete customer activity timeline**
+
+One chronological history of calls, visits, quotations, messages, site visits, tasks and purchases.
+
+[Understanding Sales Funnel Stages](https://images.openai.com/static-rsc-4/TWDaNHa9mD8OF3nHleI61sR4F0Q8t5j2TnNYSYT2RSKTysjAzHQrTZ9VTLg3cFkcRzzShGI-DZ9jalrV5OB1WGriwZQlLoSmWOuAwheo3IwzCd7nRGRZVMKrRJoxCZgx89J2UCLutsfpzwqBm5oL2_aDhVa2Gw78qHzpge1ponI?purpose=inline)
+
+**2. Visual inquiry pipeline**
+
+A Kanban board showing how many customers are at each stage. Drag-and-drop stage updates with permission controls.
+
+[CRM Software Features, Tools & Capabilities | Followup CRM](https://images.openai.com/static-rsc-4/Y7HwkYX_11nBskY5fMevXR4pEBkmWAAFSGL_9KL4UuM9pSI-CjnQ6cFLXhHtVYeIM29r07bxdI0--fiwm3QrqY3ec8oZHKC9bBrUgtvA0h_3gUuCEhfWmLkuZgRPnqiDkcTNqOWz9ljIJ6BuYfedAfoqgB9Zbs27lBQEwMrGj-A?purpose=inline)
+
+**3. Follow-up calendar**
+
+Daily, weekly and monthly views showing upcoming visits, calls, meetings and overdue activities.
+
+[Ongoing Construction Project Progress Tracking Dashboard Construction Playbook | Presentation Graphics | PowerPoint PPT Presentation Example | Slide Templates](https://images.openai.com/static-rsc-4/2JmOju2heC43813HvmnHUzzOJZW_iUA9k1FP4TSnmOxXJuwYGF886Dg7-k_NWCBbA36uvYmrl95qo5YVYzPJMERkuF_nHE6Fc6JQaoqVSz9_BaDncFixPw4JI3gNovwn8poIiAwXzJ0vjfSoEBip2USggJ54Z2azs53X7NJJf7Y?purpose=inline)
+
+**4. Project documents and photos**
+
+Upload site photographs, drawings, quotations, measurement documents and final handover reports.
+
+[Free CRM + analytics tools from Bitrix24](https://images.openai.com/static-rsc-4/dtBV0WrpCCfWdD2lsnRxYTI0P3JDAx8RXPoBSpIG-B8hS7vHHSuU46G2AVWbFd-2pMTUTGwOhaqKPpi9Gf-QjKXeqG8A79kMHXJvXLM-qRi5WFtKg5nb1vvraIBkIceeGR5v_cZjhKQt2KObiiSSxlDdR8cnS7HjSf0h9KaZmME?purpose=inline)
+
+**5. Employee accountability**
+
+Every activity has a creator, assignee, timestamp, status and verification history.
+
+[Custom ERP & CRM Software Developer in India | Dashandots](https://images.openai.com/static-rsc-4/cW6BTgRExGdwuiu_gI0s8N7oXNEt-LyL4WH4-AX-mYt5sg-q6Tinqd3Cf-uIO-O4Q1wkJaRDVPrfLUmKj9jN6EgSY96W-jnG0beyhw-AIwtHmjK4WpJPuM5RvuTl18ggi1H9BIi3p68GaX2F15RT8-mh_z_mmpXvr3AShnbY8RY?purpose=inline)
+
+**6. Multi-branch management**
+
+Central admin can view all branches while branch managers see their own customers, employees and reports.
+
+# **10. What you should NOT build**
+
+This is equally important. A bigger system doesn't always mean a better system.
+
+Since the client already has separate accounting and inventory software, I would avoid:
+
+- Inventory stock management.
+- Product stock-in and stock-out.
+- Full POS billing.
+- Accounting ledger.
+- Purchase accounting.
+- Tax calculations and financial statements.
+- Rebuilding their existing accounting software.
+
+Instead, connect or reference existing records when necessary.
+
+For example, the CRM records a sale amount, customer, date, employee and external invoice reference. The accounting system remains responsible for the actual financial transaction.
+
+# **11. Recommended final sidebar structure**
+
+This is how I would organize the actual application. Keep navigation simple and avoid putting every feature in the sidebar.
+
+**Dashboard**
+
+**CUSTOMER MANAGEMENT**
+
+&#x20;Customers
+
+&#x20;Inquiries & Leads
+
+&#x20;Follow-ups & Activities
+
+**PROJECT MANAGEMENT**
+
+&#x20;Projects
+
+&#x20;Tasks & Site Visits
+
+&#x20;Project Reports
+
+**EMPLOYEES & COMMUNICATION**
+
+&#x20;Employees
+
+&#x20;Attendance & Daily Reports
+
+&#x20;SMS & Notifications
+
+**MANAGEMENT**
+
+&#x20;Reports & Analytics
+
+&#x20;Branches
+
+&#x20;Settings & Custom Fields
+
+# **12. How I would develop this without making it overwhelming**
+
+Don't develop everything simultaneously. Build the foundation first.
+
+| Phase   | Development                                                               |
+| ------- | ------------------------------------------------------------------------- |
+| Phase 1 | Customer registration, CRM, inquiry management, activity history          |
+| Phase 2 | Follow-ups, reminders, notifications, inquiry pipeline                    |
+| Phase 3 | Project management, construction stages, architects, site visits          |
+| Phase 4 | Employee management, HRM, daily reports, task verification                |
+| Phase 5 | SMS automation and templates                                              |
+| Phase 6 | Advanced analytics, custom forms, employee performance and branch reports |
+
+You can also integrate the existing accounting and inventory systems later, depending on their APIs and capabilities.
+
+# **13. What you need to clarify with the client before development**
+
+Your biggest risk right now isn't coding. It's misunderstanding how the showroom actually operates.
+
+I would arrange another discussion with the client and clarify these questions.
+
+**1. Customer and inquiry workflow**
+
+- Does every phone inquiry need to become a registered customer?
+- Can one customer have multiple inquiries?
+- Can one customer have multiple projects?
+- Who is responsible for assigning customers to employees?
+- Do they have architects, contractors, dealers and normal customers as separate categories?
+
+**2. Project workflow**
+
+- What exactly do they mean by construction phases?
+- Does the showroom follow projects from initial construction to final furnishing?
+- Are architects responsible for bringing customers or managing projects?
+- Can multiple employees work on one project?
+- What determines project completion?
+
+**3. Sales**
+
+- Do they need only sales summaries, or actual invoice information?
+- Should sales be manually recorded or imported from their accounting software?
+- Can one customer purchase multiple times for the same project?
+
+**4. HRM**
+
+- Do they need only employee activity and daily reports?
+- Or do they also require attendance, leave, payroll and salary management?
+
+**5. Reports**
+
+- What do they mean by employee performance?
+- Are employees evaluated based on inquiries, follow-ups, sales, projects or all of these?
+- Should architects have separate performance reports?
+- Who can view other employees' reports?
+
+**6. Custom fields**
+
+- Should administrators create their own fields for customers, inquiries, projects and site visits?
+- Should custom fields also be available in reports and filters?
+
+# **My final recommendation**
+
+I would position this product as:
+
+**Integrated Showroom CRM & Business Management System**
+
+Its main purpose is to answer five questions for the showroom owner:
+
+1. Who are our customers, and what are they interested in?
+2. Which inquiries are we following up on, and which are we losing?
+3. What projects are running, and who is responsible for them?
+4. What work are our employees and architects actually completing?
+5. How much business are we converting, and where are we losing opportunities?
+
+If the software answers these five questions accurately, you will have delivered something genuinely useful rather than just another customer database with SMS functionality.
+
+**One thing I want to clarify with you:** Are the architects and employees mainly responsible for bringing customers and generating sales through construction projects, or are they also responsible for managing the actual construction progress from beginning to completion?
+
+That distinction will significantly change how we design the Project Management module.

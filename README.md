@@ -31,3 +31,7 @@ Production uses `https://sms.startupghar.com/api/` for the Django dashboard, wit
 #
 # sms_front
 
+## Project requirements and development plan
+
+See [Showroom CRM project requirements](docs/requirements/README.md) for the module specification, open business decisions, current implementation gaps and the proposed order of development. This is the planning baseline for extending the existing system one workflow at a time.
+
