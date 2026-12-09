@@ -4,11 +4,11 @@ import json
 from decimal import Decimal
 from django import forms
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Q, F, Count
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from .models import Customer, CustomerActivity, Inquiry
+from .models import Customer, CustomerActivity, Inquiry, InquiryStageChange
 from .customer_api import CustomerForm, serialize as customer_data
 from .workspace_api import endpoint, body, valid, paginate, filtered_branch, InvalidRequest
 
@@ -57,12 +57,15 @@ def inquiry_data(row, scope=None):
             'source': row.source, 'interested_in': row.interested_in, 'requirements': row.requirements,
             'estimated_value': str(row.estimated_value) if row.estimated_value is not None else None,
             'next_follow_up': row.next_follow_up.isoformat() if row.next_follow_up else None,
-            'status': row.status, 'created_at': row.created_at.isoformat(),
-            'can_schedule': can_work(scope, row) if scope else False}
+            'status': row.status, 'created_at': row.created_at.isoformat(), 'version': row.version,
+            'loss_reason': row.loss_reason, 'pending_follow_up_count': row.pending_follow_up_count,
+            'can_update_stage': bool(scope and can_work(scope, row) and row.branch.status == 'Active'),
+            'can_schedule': bool(scope and can_work(scope, row) and row.status != 'Lost' and row.customer.status == 'Active' and row.branch.status == 'Active')}
 
 
 def inquiries_for(scope):
-    return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user')
+    return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').annotate(
+        pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending'))).order_by('-created_at', '-pk')
 
 
 def result(row, scope, status=200):
@@ -74,6 +77,11 @@ def inquiries(request):
     scope = request.scope
     if request.method == 'GET':
         rows = filtered_branch(request, inquiries_for(scope), 'branch_id')
+        status = request.GET.get('status', 'all')
+        if status != 'all':
+            if status not in dict(Inquiry.STAGES):
+                raise InvalidRequest('Invalid inquiry stage.')
+            rows = rows.filter(status=status)
         customer = request.GET.get('customer')
         if customer:
             customer = get_object_or_404(Customer, pk=positive_id(customer), organization=scope.organization)
@@ -147,4 +155,69 @@ def activities(request, pk):
         'id': row.pk, 'inquiry_id': row.inquiry_id, 'activity_type': row.activity_type, 'notes': row.notes,
         'branch': {'id': row.branch_id, 'name': row.branch.name}, 'occurred_at': row.occurred_at.isoformat(),
         'recorded_by': row.recorded_by.get_full_name() or row.recorded_by.username if row.recorded_by else 'Former user',
+    })
+
+
+class StageForm(forms.Form):
+    status = forms.ChoiceField(choices=Inquiry.STAGES)
+    version = forms.IntegerField(min_value=0)
+    request_id = forms.UUIDField()
+    reason = forms.CharField(max_length=2000)
+    loss_reason = forms.ChoiceField(choices=[('', '')] + Inquiry.LOSS_REASONS, required=False)
+
+    def clean(self):
+        data = super().clean()
+        if data.get('status') == 'Lost' and not data.get('loss_reason'):
+            self.add_error('loss_reason', 'Choose why this inquiry was lost.')
+        if data.get('status') != 'Lost' and data.get('loss_reason'):
+            self.add_error('loss_reason', 'Loss reasons apply only when marking an inquiry Lost.')
+        return data
+
+
+@endpoint(['POST'])
+def update_stage(request, pk):
+    from .follow_up_api import require_work
+    row = get_object_or_404(inquiries_for(request.scope), pk=pk)
+    require_work(request.scope, row)
+    data = body(request)
+    request_id = forms.UUIDField().clean(data.get('request_id'))
+    digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    previous = row.stage_changes.filter(request_id=request_id).first()
+    if previous:
+        if previous.request_fingerprint != digest or previous.changed_by_id != request.user.pk:
+            raise InvalidRequest('This stage-change reference was already used with different details.')
+        return JsonResponse(inquiry_data(row, request.scope))
+    form = valid(StageForm(data))
+    values = form.cleaned_data
+    if row.version != values['version']:
+        raise InvalidRequest('This inquiry changed since you opened it. Refresh inquiries and try again.')
+    if row.status == values['status']:
+        raise InvalidRequest('Choose a different inquiry stage.')
+    if row.customer.status != 'Active' and values['status'] not in ['Lost', 'On Hold']:
+        raise InvalidRequest('Activate the customer before progressing or reopening this inquiry.')
+    try:
+        with transaction.atomic():
+            updated = Inquiry.objects.filter(pk=row.pk, version=row.version).update(status=values['status'],
+                loss_reason=values.get('loss_reason', ''), version=F('version') + 1)
+            if not updated:
+                raise InvalidRequest('This inquiry changed since you opened it. Refresh inquiries and try again.')
+            InquiryStageChange.objects.create(inquiry=row, from_stage=row.status, to_stage=values['status'], reason=values['reason'],
+                loss_reason=values.get('loss_reason', ''), changed_by=request.user, request_id=request_id, request_fingerprint=digest)
+            CustomerActivity.objects.create(customer=row.customer, inquiry=row, branch=row.branch, recorded_by=request.user,
+                is_initial=False, activity_type='Inquiry stage changed', occurred_at=timezone.now(),
+                notes=f"{row.status} → {values['status']}\n{values.get('loss_reason', '')}\n{values['reason']}")
+    except IntegrityError:
+        previous = row.stage_changes.filter(request_id=request_id).first()
+        if not previous or previous.request_fingerprint != digest or previous.changed_by_id != request.user.pk:
+            raise InvalidRequest('This change conflicts with a saved request. Refresh inquiries and retry.')
+    return JsonResponse(inquiry_data(inquiries_for(request.scope).get(pk=pk), request.scope))
+
+
+@endpoint(['GET'])
+def stage_history(request, pk):
+    row = get_object_or_404(inquiries_for(request.scope), pk=pk)
+    return paginate(request, row.stage_changes.select_related('changed_by'), lambda item: {
+        'id': item.pk, 'from_stage': item.from_stage, 'to_stage': item.to_stage, 'reason': item.reason,
+        'loss_reason': item.loss_reason, 'changed_at': item.changed_at.isoformat(),
+        'changed_by': item.changed_by.get_full_name() or item.changed_by.username if item.changed_by else 'Former user',
     })

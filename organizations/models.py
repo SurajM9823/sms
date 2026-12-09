@@ -45,6 +45,8 @@ class Customer(models.Model):
 
 class Inquiry(models.Model):
     SOURCES = [(value, value) for value in ['Showroom visit', 'Phone inquiry', 'Website / Social media', 'Employee reference', 'Employee site visit', 'Other']]
+    STAGES = [(value, value) for value in ['New Inquiry', 'Contacted', 'Requirement Collected', 'Site Visit / Measurement', 'Quotation / Proposal', 'Follow-up / Negotiation', 'On Hold', 'Lost']]
+    LOSS_REASONS = [(value, value) for value in ['Price too high', 'Competitor selected', 'Project cancelled', 'Product unavailable', 'Customer stopped responding', 'Poor follow-up', 'Other']]
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='inquiries')
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='inquiries')
     registered_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='registered_inquiries')
@@ -54,7 +56,9 @@ class Inquiry(models.Model):
     requirements = models.TextField(max_length=4000)
     estimated_value = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     next_follow_up = models.DateField(null=True, blank=True)
-    status = models.CharField(max_length=30, default='New Inquiry', editable=False)
+    status = models.CharField(max_length=30, choices=STAGES, default='New Inquiry', editable=False)
+    version = models.PositiveIntegerField(default=0)
+    loss_reason = models.CharField(max_length=40, choices=LOSS_REASONS, blank=True)
     request_id = models.UUIDField()
     request_fingerprint = models.CharField(max_length=64, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -82,6 +86,22 @@ class CustomerActivity(models.Model):
     class Meta:
         ordering = ['-occurred_at', '-pk']
         constraints = [models.UniqueConstraint(fields=['inquiry'], condition=models.Q(is_initial=True), name='unique_initial_inquiry_activity')]
+
+
+class InquiryStageChange(models.Model):
+    inquiry = models.ForeignKey(Inquiry, on_delete=models.PROTECT, related_name='stage_changes')
+    from_stage = models.CharField(max_length=30)
+    to_stage = models.CharField(max_length=30)
+    reason = models.TextField(max_length=2000)
+    loss_reason = models.CharField(max_length=40, blank=True)
+    changed_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='inquiry_stage_changes')
+    changed_at = models.DateTimeField(auto_now_add=True)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        ordering = ['changed_at', 'pk']
+        constraints = [models.UniqueConstraint(fields=['inquiry', 'request_id'], name='unique_inquiry_stage_change_request')]
 
 
 class FollowUp(models.Model):

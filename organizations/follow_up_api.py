@@ -152,6 +152,8 @@ def follow_ups(request):
         return JsonResponse(serialize(previous, scope))
     if inquiry.customer.status != 'Active':
         raise InvalidRequest('Activate the customer before scheduling new work.')
+    if inquiry.status == 'Lost':
+        raise InvalidRequest('Reopen the inquiry before scheduling new work.')
     form = valid(ScheduleForm(data, scope=scope, inquiry=inquiry))
     try:
         with transaction.atomic():
@@ -185,6 +187,8 @@ def complete(request, pk):
             raise InvalidRequest('Provide valid next follow-up details.')
         if row.inquiry.customer.status != 'Active':
             raise InvalidRequest('Activate the customer before scheduling new work.')
+        if row.inquiry.status == 'Lost':
+            raise InvalidRequest('Reopen the inquiry before scheduling another follow-up.')
         next_form = valid(ScheduleForm(next_data, scope=scope, inquiry=row.inquiry))
     with transaction.atomic():
         now = timezone.now()

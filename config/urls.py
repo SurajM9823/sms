@@ -10,6 +10,8 @@ backend_patterns = [
     path('workspace/follow-ups/<int:pk>/cancel/', follow_up_api.cancel),
     path('workspace/follow-ups/<int:pk>/history/', follow_up_api.history),
     path('workspace/inquiries/', inquiry_api.inquiries),
+    path('workspace/inquiries/<int:pk>/stage/', inquiry_api.update_stage),
+    path('workspace/inquiries/<int:pk>/stage-history/', inquiry_api.stage_history),
     path('workspace/customers/<int:pk>/activities/', inquiry_api.activities),
     path('workspace/customer-types/', customer_api.customer_types),
     path('workspace/customers/', customer_api.customers),
