@@ -86,6 +86,7 @@ class CustomerForm(forms.ModelForm):
 def serialize(customer, scope):
     return {'id': customer.pk, **{key: getattr(customer, key) for key in CustomerForm.Meta.fields if key != 'branch'},
             'branch': {'id': customer.branch_id, 'name': customer.branch.name},
+            'projects': [{'id': p.pk, 'name': p.name, 'status': p.status, 'stage': p.stage.name if p.stage else None, 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None} for p in customer.projects.select_related('stage').all()],
             'created_at': customer.created_at.isoformat(), 'updated_at': customer.updated_at.isoformat(),
             'can_edit': scope.owner or customer.branch_id == scope.user.branch_id}
 

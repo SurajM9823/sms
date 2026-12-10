@@ -45,7 +45,7 @@ class Customer(models.Model):
 
 class Inquiry(models.Model):
     SOURCES = [(value, value) for value in ['Showroom visit', 'Phone inquiry', 'Website / Social media', 'Employee reference', 'Employee site visit', 'Other']]
-    STAGES = [(value, value) for value in ['New Inquiry', 'Contacted', 'Requirement Collected', 'Site Visit / Measurement', 'Quotation / Proposal', 'Follow-up / Negotiation', 'On Hold', 'Lost']]
+    STAGES = [(value, value) for value in ['New Inquiry', 'Contacted', 'Requirement Collected', 'Site Visit / Measurement', 'Quotation / Proposal', 'Follow-up / Negotiation', 'On Hold', 'Lost', 'Won']]
     LOSS_REASONS = [(value, value) for value in ['Price too high', 'Competitor selected', 'Project cancelled', 'Product unavailable', 'Customer stopped responding', 'Poor follow-up', 'Other']]
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='inquiries')
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='inquiries')
@@ -74,7 +74,7 @@ class Inquiry(models.Model):
 
 class CustomerActivity(models.Model):
     customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='activities')
-    inquiry = models.ForeignKey(Inquiry, on_delete=models.PROTECT, related_name='activity_entries')
+    inquiry = models.ForeignKey(Inquiry, null=True, blank=True, on_delete=models.PROTECT, related_name='activity_entries')
     is_initial = models.BooleanField(default=True)
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='customer_activities')
     recorded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='customer_activities')
@@ -82,10 +82,13 @@ class CustomerActivity(models.Model):
     notes = models.TextField(max_length=4000)
     occurred_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
+    request_id = models.UUIDField(null=True, blank=True)
+    request_fingerprint = models.CharField(max_length=64, blank=True, editable=False)
 
     class Meta:
         ordering = ['-occurred_at', '-pk']
-        constraints = [models.UniqueConstraint(fields=['inquiry'], condition=models.Q(is_initial=True), name='unique_initial_inquiry_activity')]
+        constraints = [models.UniqueConstraint(fields=['inquiry'], condition=models.Q(is_initial=True), name='unique_initial_inquiry_activity'),
+                       models.UniqueConstraint(fields=['customer', 'request_id'], name='unique_customer_activity_request')]
 
 
 class InquiryStageChange(models.Model):
@@ -102,6 +105,111 @@ class InquiryStageChange(models.Model):
     class Meta:
         ordering = ['changed_at', 'pk']
         constraints = [models.UniqueConstraint(fields=['inquiry', 'request_id'], name='unique_inquiry_stage_change_request')]
+
+
+class Sale(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.PROTECT, related_name='sales')
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='sales')
+    inquiry = models.ForeignKey(Inquiry, null=True, blank=True, on_delete=models.PROTECT, related_name='sales')
+    project = models.ForeignKey('Project', null=True, blank=True, on_delete=models.PROTECT, related_name='sales')
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='sales')
+    employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='sales')
+    date = models.DateField()
+    reference = models.CharField(max_length=100)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    notes = models.TextField(max_length=2000, blank=True)
+    recorded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='recorded_sales')
+    created_at = models.DateTimeField(auto_now_add=True)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        ordering = ['-date', '-pk']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_org_sale_request'),
+            models.UniqueConstraint(models.functions.Lower('reference'), 'branch', name='unique_branch_sale_reference'),
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name='positive_sale_amount'),
+        ]
+
+
+class ProjectType(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='project_types')
+    name = models.CharField(max_length=100)
+    active = models.BooleanField(default=True)
+    class Meta:
+        ordering = ['name']
+        constraints = [models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_project_type_name_per_org')]
+
+
+class ProjectStage(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='project_stages')
+    name = models.CharField(max_length=100)
+    position = models.PositiveIntegerField(default=0)
+    active = models.BooleanField(default=True)
+    class Meta:
+        ordering = ['position', 'name']
+        constraints = [models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_project_stage_name_per_org')]
+
+
+class Project(models.Model):
+    STATUS = [(v, v) for v in ['Planned', 'Active', 'On Hold', 'Completed', 'Cancelled']]
+    organization = models.ForeignKey('Organization', on_delete=models.PROTECT, related_name='projects')
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='projects')
+    inquiry = models.ForeignKey(Inquiry, null=True, blank=True, on_delete=models.PROTECT, related_name='projects')
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='projects')
+    name = models.CharField(max_length=200)
+    project_type = models.ForeignKey(ProjectType, null=True, blank=True, on_delete=models.PROTECT, related_name='projects')
+    stage = models.ForeignKey(ProjectStage, null=True, blank=True, on_delete=models.PROTECT, related_name='projects')
+    site_address = models.CharField(max_length=500, blank=True)
+    expected_quantity = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    quantity_unit = models.CharField(max_length=40, blank=True)
+    interested_materials = models.JSONField(default=list, blank=True)
+    estimated_value = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    currency = models.CharField(max_length=3, default='NPR')
+    expected_completion = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=12, choices=STATUS, default='Planned')
+    notes = models.TextField(max_length=4000, blank=True)
+    assigned_employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='projects')
+    created_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='created_projects')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ['-updated_at', '-pk']
+
+
+class ProjectContact(models.Model):
+    ROLE_CHOICES = [(v, v) for v in ['Company', 'Consultant', 'Contractor', 'Owner', 'Other']]
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='contacts')
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES)
+    name = models.CharField(max_length=200)
+    organization_name = models.CharField(max_length=200, blank=True)
+    mobile = models.CharField(max_length=30, blank=True)
+    email = models.EmailField(blank=True)
+    address = models.CharField(max_length=500, blank=True)
+    notes = models.TextField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ['role', 'name']
+
+
+class ProjectStageChange(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='stage_changes')
+    from_stage = models.CharField(max_length=100, blank=True)
+    to_stage = models.CharField(max_length=100)
+    reason = models.TextField(max_length=2000, blank=True)
+    changed_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='project_stage_changes')
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+
+class ProjectActivity(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='activities')
+    activity_type = models.CharField(max_length=40)
+    notes = models.TextField(max_length=4000)
+    occurred_at = models.DateTimeField()
+    recorded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='project_activities')
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ['-occurred_at', '-pk']
 
 
 class FollowUp(models.Model):

@@ -1,0 +1,238 @@
+{
+  "source_filename": "Project Bank format.xlsx",
+  "source_bytes": 65685,
+  "source_sha256": "242e2948b0073ae4b165f42438961b730a5cf3f8dda234c41bd805fa0bba452e",
+  "source_preserved_as": "Project Bank format.xlsx",
+  "inspection_date": "2026-12-09",
+  "method": "Read ZIP and XML contents without executing workbook content or recalculating formulas",
+  "package_members": [
+    "xl/drawings/drawing1.xml",
+    "xl/worksheets/sheet1.xml",
+    "xl/worksheets/_rels/sheet1.xml.rels",
+    "docProps/core.xml",
+    "docProps/custom.xml",
+    "xl/theme/theme1.xml",
+    "xl/sharedStrings.xml",
+    "xl/styles.xml",
+    "xl/workbook.xml",
+    "xl/_rels/workbook.xml.rels",
+    "_rels/.rels",
+    "xl/metadata",
+    "[Content_Types].xml"
+  ],
+  "defined_names": [],
+  "sheets": [
+    {
+      "name": "New Format",
+      "state": "visible",
+      "xml_part": "xl/worksheets/sheet1.xml",
+      "stored_row_count": 1000,
+      "stored_cell_count": 26000,
+      "nonempty_cell_count": 29,
+      "rows_with_values": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "merged_ranges": [
+        "I7:I10",
+        "J7:J10",
+        "I11:I14",
+        "J11:J14",
+        "K7:K10",
+        "L7:L10",
+        "K11:K14",
+        "L11:L14",
+        "A7:A10",
+        "A11:A14",
+        "A1:M1",
+        "A3:A6",
+        "I3:I6",
+        "J3:J6",
+        "K3:K6",
+        "L3:L6",
+        "M7:M10"
+      ],
+      "hidden_rows": [],
+      "hidden_columns": [],
+      "validation_count": 0,
+      "formula_count": 0,
+      "hyperlink_count": 0,
+      "table_count": 0,
+      "auto_filter": false,
+      "page_setup": {
+        "paperSize": "9",
+        "scale": "65",
+        "orientation": "landscape"
+      },
+      "cells": [
+        {
+          "address": "A1",
+          "value": "PROJECT DATA COLLECTION",
+          "cell_type": "s"
+        },
+        {
+          "address": "A2",
+          "value": "S.N.",
+          "cell_type": "s"
+        },
+        {
+          "address": "B2",
+          "value": "Date",
+          "cell_type": "s"
+        },
+        {
+          "address": "C2",
+          "value": "Particulars",
+          "cell_type": "s"
+        },
+        {
+          "address": "D2",
+          "value": "Name",
+          "cell_type": "s"
+        },
+        {
+          "address": "E2",
+          "value": "Address ",
+          "cell_type": "s"
+        },
+        {
+          "address": "F2",
+          "value": "Contact Person ",
+          "cell_type": "s"
+        },
+        {
+          "address": "G2",
+          "value": "Contact No.",
+          "cell_type": "s"
+        },
+        {
+          "address": "H2",
+          "value": "E-Mail Address\n(If any)",
+          "cell_type": "s"
+        },
+        {
+          "address": "I2",
+          "value": "Project Phase",
+          "cell_type": "s"
+        },
+        {
+          "address": "J2",
+          "value": "Expected Area (Qty)",
+          "cell_type": "s"
+        },
+        {
+          "address": "K2",
+          "value": "Intrested Materials/ Brand ",
+          "cell_type": "s"
+        },
+        {
+          "address": "L2",
+          "value": "Total  Expected Value",
+          "cell_type": "s"
+        },
+        {
+          "address": "M2",
+          "value": "Remarks",
+          "cell_type": "s"
+        },
+        {
+          "address": "A3",
+          "value": "1.0",
+          "cell_type": "n"
+        },
+        {
+          "address": "C3",
+          "value": "Company Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C4",
+          "value": "Consultant Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C5",
+          "value": "Contractor Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C6",
+          "value": "Project Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "A7",
+          "value": "2.0",
+          "cell_type": "n"
+        },
+        {
+          "address": "C7",
+          "value": "Company Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C8",
+          "value": "Consultant Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C9",
+          "value": "Contractor Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C10",
+          "value": "Project Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "A11",
+          "value": "3.0",
+          "cell_type": "n"
+        },
+        {
+          "address": "C11",
+          "value": "Company Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C12",
+          "value": "Consultant Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C13",
+          "value": "Contractor Details",
+          "cell_type": "s"
+        },
+        {
+          "address": "C14",
+          "value": "Project Details",
+          "cell_type": "s"
+        }
+      ],
+      "unused_shared_strings": []
+    }
+  ],
+  "external_relationships": [],
+  "features": {
+    "macro_parts": [],
+    "comment_parts": [],
+    "media_parts": [],
+    "chart_parts": [],
+    "pivot_parts": [],
+    "connection_parts": []
+  }
+}

@@ -1,9 +1,20 @@
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
-from organizations import views, auth_api, workspace_api, sms_api, customer_api, inquiry_api, follow_up_api
+from organizations import views, auth_api, workspace_api, sms_api, customer_api, inquiry_api, follow_up_api, sales_api, crm_api, project_api
 
 backend_patterns = [
+    path('workspace/crm/overview/', crm_api.overview),
+    path('workspace/sales/', sales_api.sales),
+    path('workspace/sales/<int:pk>/', sales_api.detail),
+    path('workspace/projects/', project_api.projects),
+    path('workspace/projects/<int:pk>/', project_api.detail),
+    path('workspace/projects/<int:pk>/contacts/', project_api.contact),
+    path('workspace/projects/<int:pk>/activities/', project_api.activity),
+    path('workspace/projects/<int:pk>/stage/', project_api.change_stage),
+    path('workspace/projects/export/', project_api.export_projects),
+    path('workspace/projects/import/', project_api.import_projects),
+    path('workspace/project-catalogs/', project_api.catalogs),
     path('workspace/follow-ups/', follow_up_api.follow_ups),
     path('workspace/follow-ups/<int:pk>/complete/', follow_up_api.complete),
     path('workspace/follow-ups/<int:pk>/reschedule/', follow_up_api.reschedule),

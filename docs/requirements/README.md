@@ -13,7 +13,14 @@ The product follows customers from first contact through inquiries, follow-ups, 
 | [Change 2 deployment check](DEPLOYMENT_CHECK_02.md) | Deploy and verify inquiry registration, assignments and initial interaction history |
 | [Change 3 deployment check](DEPLOYMENT_CHECK_03.md) | Deploy and verify scheduled follow-ups, overdue work and outcome-required completion |
 | [Change 4 deployment check](DEPLOYMENT_CHECK_04.md) | Deploy and verify follow-up rescheduling, cancellation and schedule history |
+| [Change 5 deployment check](DEPLOYMENT_CHECK_05.md) | Deploy and verify inquiry stages, loss reasons, reopening and stage history |
+| [Change 6 deployment check](DEPLOYMENT_CHECK_06.md) | Deploy and verify customer/inquiry sales, persistent purchase history and sale-backed conversion |
+| [Change 7 deployment check](DEPLOYMENT_CHECK_07.md) | Deploy and verify later customer interactions and searchable activity history |
+| [Change 8 deployment check](DEPLOYMENT_CHECK_08.md) | Deploy and verify live CRM counts, conversion definitions and outstanding work |
+| [Change 9 deployment check](DEPLOYMENT_CHECK_09.md) | Deploy and verify the first Project Bank/project workflow slice |
 | [Original supplied notes](source-notes.txt) | Preserved input, including original wording and illustrative examples |
+| [Project Bank workbook findings](references/project-bank/PROJECT_BANK_FINDINGS.md) | Client workbook inspection, exact fields, structure, implications and unresolved decisions |
+| [Customer journey and reporting design](CUSTOMER_JOURNEY_AND_REPORTING.md) | Customer problems, activity boundaries and reporting rules for the extensible CRM |
 
 ## How to use these documents
 

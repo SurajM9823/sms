@@ -4,13 +4,14 @@ import json
 from decimal import Decimal
 from django import forms
 from django.db import IntegrityError, transaction
-from django.db.models import Q, F, Count
+from django.db.models import Q, F, Count, Sum, OuterRef, Subquery, DecimalField, IntegerField, Value
+from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from .models import Customer, CustomerActivity, Inquiry, InquiryStageChange
+from .models import Customer, CustomerActivity, Inquiry, InquiryStageChange, Sale
 from .customer_api import CustomerForm, serialize as customer_data
-from .workspace_api import endpoint, body, valid, paginate, filtered_branch, InvalidRequest
+from .workspace_api import endpoint, body, valid, paginate, filtered_branch, dates, InvalidRequest
 
 ACTIVITY_TYPES = {
     'Showroom visit': 'Showroom visit', 'Phone inquiry': 'Phone call',
@@ -59,13 +60,20 @@ def inquiry_data(row, scope=None):
             'next_follow_up': row.next_follow_up.isoformat() if row.next_follow_up else None,
             'status': row.status, 'created_at': row.created_at.isoformat(), 'version': row.version,
             'loss_reason': row.loss_reason, 'pending_follow_up_count': row.pending_follow_up_count,
-            'can_update_stage': bool(scope and can_work(scope, row) and row.branch.status == 'Active'),
+            'sales_count': row.sales_count, 'sales_total': format(row.sales_total, '.2f'),
+            'can_record_sale': bool(scope and row.customer.status == 'Active' and scope.can_record_sale),
+            'can_update_stage': bool(scope and can_work(scope, row) and row.branch.status == 'Active' and row.status != 'Won'),
             'can_schedule': bool(scope and can_work(scope, row) and row.status != 'Lost' and row.customer.status == 'Active' and row.branch.status == 'Active')}
 
 
 def inquiries_for(scope):
+    if not hasattr(scope, 'can_record_sale'):
+        scope.can_record_sale = scope.branches.filter(status='Active').exists()
+    totals = Sale.objects.filter(inquiry_id=OuterRef('pk')).values('inquiry_id').annotate(total=Sum('amount'), count=Count('pk'))
     return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').annotate(
-        pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending'))).order_by('-created_at', '-pk')
+        pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending')),
+        sales_total=Coalesce(Subquery(totals.values('total')[:1]), Value(Decimal('0.00')), output_field=DecimalField(max_digits=14, decimal_places=2)),
+        sales_count=Coalesce(Subquery(totals.values('count')[:1]), Value(0), output_field=IntegerField())).order_by('-created_at', '-pk')
 
 
 def result(row, scope, status=200):
@@ -147,19 +155,79 @@ def positive_id(value):
     return integer(value, 'customer')
 
 
-@endpoint(['GET'])
+MANUAL_INTERACTIONS = ['Phone call', 'Showroom visit', 'Site visit', 'Meeting', 'Online message', 'Other interaction']
+
+
+class InteractionForm(forms.ModelForm):
+    activity_type = forms.ChoiceField(choices=[(value, value) for value in MANUAL_INTERACTIONS])
+    request_id = forms.UUIDField()
+
+    class Meta:
+        model = CustomerActivity
+        fields = ['branch', 'inquiry', 'activity_type', 'notes', 'occurred_at']
+
+    def __init__(self, *args, scope, customer, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['branch'].queryset = scope.branches.filter(status='Active')
+        self.fields['inquiry'].queryset = Inquiry.objects.filter(customer=customer)
+        self.instance.customer = customer
+        self.instance.is_initial = False
+
+    def clean_occurred_at(self):
+        value = self.cleaned_data['occurred_at']
+        if value > timezone.now():
+            raise forms.ValidationError('Record when the interaction happened; future interactions belong in Follow-ups.')
+        return value
+
+
+def activity_data(row):
+    return {'id': row.pk, 'inquiry_id': row.inquiry_id, 'activity_type': row.activity_type, 'notes': row.notes,
+            'branch': {'id': row.branch_id, 'name': row.branch.name}, 'occurred_at': row.occurred_at.isoformat(),
+            'created_at': row.created_at.isoformat(), 'is_initial': row.is_initial,
+            'recorded_by': row.recorded_by.get_full_name() or row.recorded_by.username if row.recorded_by else 'Former user'}
+
+
+@endpoint(['GET', 'POST'])
 def activities(request, pk):
     customer = get_object_or_404(Customer, pk=pk, organization=request.scope.organization)
+    if request.method == 'POST':
+        data = body(request)
+        request_id = forms.UUIDField().clean(data.get('request_id'))
+        digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        previous = customer.activities.select_related('branch', 'recorded_by').filter(request_id=request_id).first()
+        if previous:
+            if previous.request_fingerprint != digest or previous.recorded_by_id != request.user.pk:
+                raise InvalidRequest('This interaction reference has already been used with different details.')
+            return JsonResponse(activity_data(previous))
+        if customer.status != 'Active':
+            raise InvalidRequest('Activate the customer before recording a new interaction.')
+        form = valid(InteractionForm(data, scope=request.scope, customer=customer))
+        try:
+            with transaction.atomic():
+                row = form.save(commit=False)
+                row.recorded_by = request.user
+                row.request_id = request_id
+                row.request_fingerprint = digest
+                row.save()
+        except IntegrityError:
+            previous = customer.activities.select_related('branch', 'recorded_by').filter(request_id=request_id).first()
+            if previous and previous.request_fingerprint == digest and previous.recorded_by_id == request.user.pk:
+                return JsonResponse(activity_data(previous))
+            raise InvalidRequest('This interaction conflicts with a saved request. Refresh history and check before retrying.')
+        return JsonResponse(activity_data(row), status=201)
     rows = customer.activities.select_related('branch', 'recorded_by')
-    return paginate(request, rows, lambda row: {
-        'id': row.pk, 'inquiry_id': row.inquiry_id, 'activity_type': row.activity_type, 'notes': row.notes,
-        'branch': {'id': row.branch_id, 'name': row.branch.name}, 'occurred_at': row.occurred_at.isoformat(),
-        'recorded_by': row.recorded_by.get_full_name() or row.recorded_by.username if row.recorded_by else 'Former user',
-    })
+    rows = dates(request, filtered_branch(request, rows, 'branch_id'), 'occurred_at__date')
+    if request.GET.get('type') and request.GET['type'] != 'all':
+        rows = rows.filter(activity_type=request.GET['type'])
+    if request.GET.get('search', '').strip():
+        rows = rows.filter(notes__icontains=request.GET['search'].strip())
+    if request.GET.get('inquiry'):
+        rows = rows.filter(inquiry_id=positive_id(request.GET['inquiry']))
+    return paginate(request, rows, activity_data)
 
 
 class StageForm(forms.Form):
-    status = forms.ChoiceField(choices=Inquiry.STAGES)
+    status = forms.ChoiceField(choices=[stage for stage in Inquiry.STAGES if stage[0] != 'Won'])
     version = forms.IntegerField(min_value=0)
     request_id = forms.UUIDField()
     reason = forms.CharField(max_length=2000)
@@ -189,6 +257,8 @@ def update_stage(request, pk):
         return JsonResponse(inquiry_data(row, request.scope))
     form = valid(StageForm(data))
     values = form.cleaned_data
+    if row.status == 'Won':
+        raise InvalidRequest('This inquiry is Won through a recorded sale. Its stage cannot be changed manually.')
     if row.version != values['version']:
         raise InvalidRequest('This inquiry changed since you opened it. Refresh inquiries and try again.')
     if row.status == values['status']:
