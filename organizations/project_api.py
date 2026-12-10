@@ -145,8 +145,9 @@ def projects(request):
         raise InvalidRequest('Choose a branch from your organization.', {'branch': ['Invalid branch.']})
     try:
         with transaction.atomic(): row.save()
-    except IntegrityError:
-        raise InvalidRequest('This project could not be saved. Check the selected customer, branch, type and phase.', {'project': ['The selected values conflict with the current project setup.']})
+    except IntegrityError as error:
+        detail = str(error).split('\n')[0][:240]
+        raise InvalidRequest('This project could not be saved.', {'project': [f'Database constraint: {detail}']})
     return JsonResponse(serialize(rows(scope).get(pk=row.pk)), status=201)
 
 @endpoint(['GET','PATCH'])
