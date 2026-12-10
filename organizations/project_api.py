@@ -1,6 +1,7 @@
 """Configurable project bank and project-opportunity workflow."""
 from django import forms
 from django.db.models import Q
+from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from django.utils.dateparse import parse_date
 from decimal import Decimal, InvalidOperation
@@ -19,9 +20,15 @@ def require_project_manager(scope):
 
 def seed(scope):
     for name in DEFAULT_TYPES:
-        ProjectType.objects.get_or_create(organization=scope.organization, name=name)
+        try:
+            ProjectType.objects.get_or_create(organization=scope.organization, name=name)
+        except IntegrityError:
+            pass
     for i, name in enumerate(DEFAULT_STAGES):
-        ProjectStage.objects.get_or_create(organization=scope.organization, name=name, defaults={'position': i})
+        try:
+            ProjectStage.objects.get_or_create(organization=scope.organization, name=name, defaults={'position': i})
+        except IntegrityError:
+            pass
 
 class ProjectForm(forms.ModelForm):
     customer = forms.ModelChoiceField(queryset=Customer.objects.none())
@@ -131,7 +138,15 @@ def projects(request):
         return paginate(request, queryset, serialize)
     data = body(request)
     form = valid(ProjectForm(data, scope=scope))
-    row = form.save(commit=False); row.organization = scope.organization; row.created_by = request.user; row.save()
+    row = form.save(commit=False); row.organization = scope.organization; row.created_by = request.user
+    if row.customer.organization_id != scope.organization.pk:
+        raise InvalidRequest('Choose a customer from your organization.', {'customer': ['Invalid customer.']})
+    if row.branch.organization_id != scope.organization.pk:
+        raise InvalidRequest('Choose a branch from your organization.', {'branch': ['Invalid branch.']})
+    try:
+        with transaction.atomic(): row.save()
+    except IntegrityError:
+        raise InvalidRequest('This project could not be saved. Check the selected customer, branch, type and phase.', {'project': ['The selected values conflict with the current project setup.']})
     return JsonResponse(serialize(rows(scope).get(pk=row.pk)), status=201)
 
 @endpoint(['GET','PATCH'])
