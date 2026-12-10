@@ -139,6 +139,8 @@ def projects(request):
     data = body(request)
     form = valid(ProjectForm(data, scope=scope))
     row = form.save(commit=False); row.organization = scope.organization; row.created_by = request.user
+    if row.interested_materials is None:
+        row.interested_materials = []
     if row.customer.organization_id != scope.organization.pk:
         raise InvalidRequest('Choose a customer from your organization.', {'customer': ['Invalid customer.']})
     if row.branch.organization_id != scope.organization.pk:

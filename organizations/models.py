@@ -163,7 +163,7 @@ class Project(models.Model):
     site_address = models.CharField(max_length=500, blank=True)
     expected_quantity = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     quantity_unit = models.CharField(max_length=40, blank=True)
-    interested_materials = models.JSONField(default=list, blank=True)
+    interested_materials = models.JSONField(default=list, blank=True, null=False)
     estimated_value = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     currency = models.CharField(max_length=3, default='NPR')
     expected_completion = models.DateField(null=True, blank=True)
