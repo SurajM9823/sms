@@ -86,7 +86,7 @@ def messages(request):
         if request.GET.get('format'):
             return export_response(request, 'SMS messages', ['Recipient', 'Name', 'Event', 'Message', 'Scheduled', 'Status', 'Detail', 'Processed'],
                 ((r.recipient, r.recipient_name, r.trigger, r.message, r.scheduled_at, r.status, r.detail, r.processed_at) for r in result))
-        summary = {row['status']: row['total'] for row in result.values('status').annotate(total=Count('pk'))}
+        summary = {row['status']: row['total'] for row in result.order_by().values('status').annotate(total=Count('pk'))}
         response = paginate(request, result, message_data)
         payload = json.loads(response.content)
         payload['summary'] = summary
