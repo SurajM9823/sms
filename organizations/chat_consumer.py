@@ -1,0 +1,100 @@
+from channels.db import database_sync_to_async
+from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.core.exceptions import PermissionDenied, ValidationError
+
+from .chat_access import can_access_chat_conversation
+from .chat_services import broadcast_chat_message, save_chat_message
+from .models import ChatConversation
+from .workspace_api import Scope
+
+
+class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
+    async def connect(self):
+        user = self.scope['user']
+        if not user.is_authenticated or not await self.has_organization(user):
+            await self.close(code=4401)
+            return
+        self.user_group = f'chat_user_{user.pk}'
+        self.conversation_groups = set()
+        await self.channel_layer.group_add(self.user_group, self.channel_name)
+        await self.accept()
+
+    async def disconnect(self, close_code):
+        for group in getattr(self, 'conversation_groups', set()):
+            await self.channel_layer.group_discard(group, self.channel_name)
+        if hasattr(self, 'user_group'):
+            await self.channel_layer.group_discard(self.user_group, self.channel_name)
+
+    async def receive_json(self, content, **kwargs):
+        if not isinstance(content, dict):
+            await self.send_json({'type': 'chat.error', 'error': 'Send a valid chat event.'})
+            return
+        action = content.get('type')
+        conversation_id = content.get('conversation_id')
+        if action in ('join', 'leave'):
+            if type(conversation_id) is not int or conversation_id < 1:
+                await self.send_json({'type': 'chat.error', 'error': 'Choose a valid conversation.'})
+                return
+            group = f'chat_conversation_{conversation_id}'
+            if action == 'leave':
+                if group in self.conversation_groups:
+                    await self.channel_layer.group_discard(group, self.channel_name)
+                    self.conversation_groups.discard(group)
+                return
+            if not await self.can_access_conversation(conversation_id):
+                await self.send_json({'type': 'chat.error', 'error': 'Conversation not found.'})
+                return
+            await self.channel_layer.group_add(group, self.channel_name)
+            self.conversation_groups.add(group)
+            await self.send_json({'type': 'chat.joined', 'conversation_id': conversation_id})
+            return
+        if action == 'message':
+            if type(conversation_id) is not int or conversation_id < 1:
+                await self.send_json({'type': 'chat.error', 'error': 'Choose a valid conversation.'})
+                return
+            group = f'chat_conversation_{conversation_id}'
+            if group not in self.conversation_groups or not await self.can_access_conversation(conversation_id):
+                await self.send_json({'type': 'chat.error', 'error': 'Join this conversation before sending a message.'})
+                return
+            text = content.get('content')
+            if not isinstance(text, str):
+                await self.send_json({'type': 'chat.error', 'error': 'Message content must be text.'})
+                return
+            try:
+                payload, recipients = await database_sync_to_async(save_chat_message)(
+                    conversation_id, self.scope['user'], text,
+                )
+            except ValidationError as error:
+                await self.send_json({'type': 'chat.error', 'error': '; '.join(error.messages)})
+                return
+            delivered = await broadcast_chat_message(payload, recipients)
+            if not delivered:
+                await self.send_json({'type': 'chat.message', 'message': payload})
+            return
+        await self.send_json({'type': 'chat.error', 'error': 'Unsupported chat event.'})
+
+    async def chat_message(self, event):
+        await self.send_json({'type': 'chat.message', 'message': event['payload']})
+
+    async def chat_notification(self, event):
+        await self.send_json(event['payload'])
+
+    @database_sync_to_async
+    def has_organization(self, user):
+        try:
+            Scope(user)
+            return True
+        except PermissionDenied:
+            return False
+
+    @database_sync_to_async
+    def can_access_conversation(self, conversation_id):
+        try:
+            scope = Scope(self.scope['user'])
+        except PermissionDenied:
+            return False
+        conversation = ChatConversation.objects.filter(
+            pk=conversation_id,
+            organization=scope.organization,
+        ).first()
+        return conversation is not None and can_access_chat_conversation(scope, conversation)

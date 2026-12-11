@@ -582,3 +582,63 @@ class SmsMessage(models.Model):
     class Meta:
         ordering = ['-created_at', '-pk']
         constraints = [models.UniqueConstraint(fields=['organization', 'event_key'], name='unique_sms_event')]
+
+
+class ChatConversation(models.Model):
+    KIND_CHOICES = [('direct', 'Direct'), ('group', 'Group')]
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name='chat_conversations')
+    kind = models.CharField(max_length=8, choices=KIND_CHOICES)
+    title = models.CharField(max_length=120, blank=True)
+    direct_key = models.CharField(max_length=80, blank=True)
+    created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='created_chat_conversations')
+    members = models.ManyToManyField(
+        User,
+        through='ChatMembership',
+        through_fields=('conversation', 'user'),
+        related_name='chat_conversations',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-updated_at', '-pk']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'direct_key'], condition=models.Q(direct_key__gt=''), name='unique_direct_chat_pair'),
+        ]
+
+
+class ChatMembership(models.Model):
+    conversation = models.ForeignKey(ChatConversation, on_delete=models.CASCADE, related_name='memberships')
+    user = models.ForeignKey(User, on_delete=models.PROTECT, related_name='chat_memberships')
+    added_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='+')
+    last_read_at = models.DateTimeField(null=True, blank=True)
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['conversation', 'user'], name='unique_chat_member')]
+
+
+class ChatMessage(models.Model):
+    conversation = models.ForeignKey(ChatConversation, on_delete=models.PROTECT, related_name='messages')
+    sender = models.ForeignKey(User, on_delete=models.PROTECT, related_name='chat_messages')
+    content = models.TextField(blank=True, max_length=5000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['pk']
+        indexes = [models.Index(fields=['conversation', 'created_at'], name='chat_msg_convo_time_idx')]
+
+
+def chat_attachment_path(instance, filename):
+    import uuid
+    from pathlib import Path
+    return f'chat/{instance.message_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class ChatAttachment(models.Model):
+    message = models.ForeignKey(ChatMessage, on_delete=models.CASCADE, related_name='attachments')
+    file = models.FileField(upload_to=chat_attachment_path)
+    original_name = models.CharField(max_length=255)
+    size = models.PositiveBigIntegerField()
+    content_type = models.CharField(max_length=100, blank=True)
+    uploaded_at = models.DateTimeField(auto_now_add=True)

@@ -1,6 +1,6 @@
-# SMS backend ? initial organization setup
+# SMS backend
 
-Django 5.2, SQLite, and a responsive Django-template dashboard with a React-style layout. This first version does not include a React application or REST API.
+Django 5.2 and SQLite backend for the React workspace, with authenticated workspace APIs and Django admin. Channels provides local WebSocket chat using the in-memory channel layer in DEBUG.
 
 ## Run locally (PowerShell)
 
@@ -27,7 +27,7 @@ Before deployment, set DJANGO_SECRET_KEY to a private random value, DJANGO_DEBUG
 
 ## VPS deployment (no Docker)
 
-Production uses `https://sms.startupghar.com/api/` for the Django dashboard, with admin at `/api/admin/`. The web root is reserved for a future frontend. See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for SQLite, production environment, Gunicorn, Nginx, HTTPS, systemd, updates and backup setup. Local development uses `sms_back/db.sqlite3` automatically. SQLite is the only backend. DATABASE_URL is ignored.
+Production uses Daphne/ASGI behind Nginx for the React workspace, `/api/` endpoints and `/ws/` chat. Redis is required for production channel delivery; keep it private and configure `REDIS_URL`. See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for SQLite, production environment, Daphne, Redis, Nginx, HTTPS, systemd, updates and backup setup. Local development uses `sms_back/db.sqlite3` automatically. SQLite is the only backend. DATABASE_URL is ignored.
 #
 # sms_front
 

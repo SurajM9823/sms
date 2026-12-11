@@ -5,8 +5,15 @@ from organizations import views, auth_api, workspace_api, sms_api, customer_api,
 from organizations import work_api, sms_workflow_api
 from organizations import product_categories_api
 from organizations import report_api
+from organizations import chat_api
 
 backend_patterns = [
+    path('workspace/chat/users/', chat_api.users),
+    path('workspace/chat/unread/', chat_api.unread),
+    path('workspace/chat/conversations/', chat_api.conversations),
+    path('workspace/chat/conversations/<int:pk>/messages/', chat_api.messages),
+    path('workspace/chat/conversations/<int:pk>/read/', chat_api.mark_read),
+    path('workspace/chat/messages/<int:pk>/attachments/<int:attachment_id>/', chat_api.attachment_download),
     path('workspace/reports/overview/', report_api.reports),
     path('workspace/product-categories/', product_categories_api.categories),
     path('workspace/work/', work_api.work),

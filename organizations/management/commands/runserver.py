@@ -4,10 +4,10 @@ import atexit
 import subprocess
 import sys
 from django.conf import settings
-from django.contrib.staticfiles.management.commands.runserver import Command as StaticRunserver
+from daphne.management.commands.runserver import Command as DaphneRunserver
 
 
-class Command(StaticRunserver):
+class Command(DaphneRunserver):
     def add_arguments(self, parser):
         super().add_arguments(parser)
         parser.add_argument('--no-sms-worker', action='store_true', help='Run without the development SMS sender.')

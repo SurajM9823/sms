@@ -1,5 +1,5 @@
 [Unit]
-Description=SMS Django application (Gunicorn)
+Description=SMS Django ASGI application (Daphne)
 After=network.target
 
 [Service]
@@ -11,8 +11,7 @@ Environment=DJANGO_DEBUG=0
 Environment=DJANGO_ENV_FILE=/etc/sms/sms.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/srv/sms/sms_back/.venv/bin/gunicorn --config gunicorn.conf.py config.wsgi:application
-ExecReload=/bin/kill -s HUP $MAINPID
+ExecStart=/srv/sms/sms_back/.venv/bin/daphne -b 127.0.0.1 -p 8010 --access-log - config.asgi:application
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=45
