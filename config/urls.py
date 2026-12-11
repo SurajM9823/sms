@@ -3,8 +3,10 @@ from django.contrib.auth import views as auth_views
 from django.urls import include, path
 from organizations import views, auth_api, workspace_api, sms_api, customer_api, inquiry_api, follow_up_api, sales_api, crm_api, project_api
 from organizations import work_api, sms_workflow_api
+from organizations import product_categories_api
 
 backend_patterns = [
+    path('workspace/product-categories/', product_categories_api.categories),
     path('workspace/work/', work_api.work),
     path('workspace/work/<int:pk>/', work_api.detail),
     path('workspace/work/<int:pk>/attachments/', work_api.attachment_upload),

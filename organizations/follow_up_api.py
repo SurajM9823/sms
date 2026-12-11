@@ -21,6 +21,8 @@ def can_work(scope, inquiry, follow_up=None):
     employee = follow_up.assigned_employee if follow_up else inquiry.assigned_employee
     if employee:
         people.append(employee.user_id)
+    if not follow_up or not follow_up.assigned_employee_id:
+        people.extend(e.user_id for e in inquiry.assigned_employees.all())
     if follow_up:
         people.append(follow_up.created_by_id)
     return scope.manage_employees or scope.user.pk in people

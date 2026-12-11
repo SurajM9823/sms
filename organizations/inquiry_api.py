@@ -9,7 +9,8 @@ from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from .models import Customer, CustomerActivity, Inquiry, InquiryStageChange, Sale
+from .models import Customer, CustomerActivity, Inquiry, InquiryStageChange, Sale, ProductCategory
+from .product_categories_api import selection_input, save_inquiry_selections
 from .customer_api import CustomerForm, serialize as customer_data
 from .workspace_api import endpoint, body, valid, paginate, filtered_branch, dates, InvalidRequest
 
@@ -27,18 +28,27 @@ class RegistrationForm(forms.ModelForm):
 
     class Meta:
         model = Inquiry
-        fields = ['branch', 'assigned_employee', 'source', 'interested_in', 'requirements', 'estimated_value', 'next_follow_up']
+        fields = ['branch', 'assigned_employee', 'assigned_employees', 'categories', 'source', 'interested_in', 'requirements', 'estimated_value', 'next_follow_up']
 
     def __init__(self, *args, scope, **kwargs):
+        if args: args = (selection_input(args[0], 'assigned_employees', 'assigned_employee'), *args[1:])
         super().__init__(*args, **kwargs)
         self.fields['branch'].queryset = scope.branches.filter(status='Active')
         self.fields['assigned_employee'].queryset = scope.employees.filter(user__is_active=True, user__branch__status='Active')
+        self.fields['assigned_employees'].queryset = self.fields['assigned_employee'].queryset
+        self.fields['categories'].queryset = ProductCategory.objects.filter(organization=scope.organization, active=True)
 
     def clean(self):
         data = super().clean()
         employee, branch = data.get('assigned_employee'), data.get('branch')
         if employee and branch and employee.user.branch_id != branch.pk:
             self.add_error('assigned_employee', 'Choose an active employee in the inquiry branch.')
+        employees = list(data.get('assigned_employees', []))
+        if branch and any(employee.user.branch_id != branch.pk for employee in employees):
+            self.add_error('assigned_employees', 'Choose active employees in the inquiry branch.')
+        data['assigned_employee'] = employees[0] if employees else None
+        if 'categories' in self.data:
+            data['interested_in'] = ', '.join(category.name for category in data.get('categories', []))[:200]
         occurred = data.get('occurred_at')
         if occurred and occurred > timezone.now():
             self.add_error('occurred_at', 'The interaction cannot be in the future.')
@@ -55,6 +65,8 @@ def inquiry_data(row, scope=None):
             'branch': {'id': row.branch_id, 'name': row.branch.name},
             'registered_by': row.registered_by.get_full_name() or row.registered_by.username if row.registered_by else 'Former user',
             'assigned_employee': {'id': employee.pk, 'name': employee.user.get_full_name() or employee.user.username} if employee else None,
+            'assigned_employees': [{'id': e.pk, 'name': str(e)} for e in row.assigned_employees.all()] or ([{'id': employee.pk, 'name': str(employee)}] if employee else []),
+            'categories': [{'id': category.pk, 'name': category.name} for category in row.categories.all()],
             'source': row.source, 'interested_in': row.interested_in, 'requirements': row.requirements,
             'estimated_value': str(row.estimated_value) if row.estimated_value is not None else None,
             'next_follow_up': row.next_follow_up.isoformat() if row.next_follow_up else None,
@@ -70,8 +82,8 @@ def inquiries_for(scope):
     if not hasattr(scope, 'can_record_sale'):
         scope.can_record_sale = scope.branches.filter(status='Active').exists()
     totals = Sale.objects.filter(inquiry_id=OuterRef('pk')).values('inquiry_id').annotate(total=Sum('amount'), count=Count('pk'))
-    return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').annotate(
-        pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending')),
+    return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').prefetch_related('assigned_employees__user', 'categories').annotate(
+        pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending'), distinct=True),
         sales_total=Coalesce(Subquery(totals.values('total')[:1]), Value(Decimal('0.00')), output_field=DecimalField(max_digits=14, decimal_places=2)),
         sales_count=Coalesce(Subquery(totals.values('count')[:1]), Value(0), output_field=IntegerField())).order_by('-created_at', '-pk')
 
@@ -96,7 +108,11 @@ def inquiries(request):
             rows = rows.filter(customer=customer)
         search = request.GET.get('search', '').strip()
         if search:
-            rows = rows.filter(Q(customer__name__icontains=search) | Q(customer__mobile__icontains=search) | Q(requirements__icontains=search) | Q(interested_in__icontains=search))
+            rows = rows.filter(Q(customer__name__icontains=search) | Q(customer__mobile__icontains=search) | Q(requirements__icontains=search) | Q(interested_in__icontains=search) | Q(categories__name__icontains=search)).distinct()
+        if request.GET.get('employee'):
+            employee_id = positive_id(request.GET['employee'])
+            rows = rows.filter(Q(assigned_employees__pk=employee_id) | Q(assigned_employee_id=employee_id)).distinct()
+        if request.GET.get('category'): rows = rows.filter(categories__pk=positive_id(request.GET['category'])).distinct()
         return paginate(request, rows, lambda row: inquiry_data(row, scope))
     data = body(request)
     # Normalize JSON ordering for retry detection; IDs and payload must match.
@@ -139,6 +155,7 @@ def inquiries(request):
             inquiry.request_id = request_id
             inquiry.request_fingerprint = fingerprint
             inquiry.save()
+            save_inquiry_selections(form, inquiry)
             CustomerActivity.objects.create(customer=customer, inquiry=inquiry, branch=branch, recorded_by=request.user,
                                             activity_type=ACTIVITY_TYPES[inquiry.source], notes=inquiry.requirements,
                                             occurred_at=form.cleaned_data['occurred_at'])

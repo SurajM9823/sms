@@ -14,6 +14,19 @@ class CustomerType(models.Model):
         return self.name
 
 
+class ProductCategory(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='product_categories')
+    name = models.CharField(max_length=200)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['name', 'pk']
+        constraints = [models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_product_category_per_org')]
+
+    def __str__(self):
+        return self.name
+
+
 class Customer(models.Model):
     organization = models.ForeignKey('Organization', on_delete=models.CASCADE, related_name='customers')
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='customers')
@@ -51,6 +64,8 @@ class Inquiry(models.Model):
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='inquiries')
     registered_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='registered_inquiries')
     assigned_employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='inquiries')
+    assigned_employees = models.ManyToManyField('Employee', blank=True, related_name='assigned_inquiries')
+    categories = models.ManyToManyField(ProductCategory, blank=True, related_name='inquiries')
     source = models.CharField(max_length=30, choices=SOURCES)
     interested_in = models.CharField(max_length=200, blank=True)
     requirements = models.TextField(max_length=4000)
@@ -114,6 +129,8 @@ class Sale(models.Model):
     project = models.ForeignKey('Project', null=True, blank=True, on_delete=models.PROTECT, related_name='sales')
     branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='sales')
     employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='sales')
+    employees = models.ManyToManyField('Employee', blank=True, related_name='assigned_sales')
+    categories = models.ManyToManyField(ProductCategory, blank=True, related_name='sales')
     date = models.DateField()
     reference = models.CharField(max_length=100)
     amount = models.DecimalField(max_digits=14, decimal_places=2)
