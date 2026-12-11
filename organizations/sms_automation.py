@@ -3,6 +3,7 @@ from datetime import datetime, time, timedelta
 from string import Formatter
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q, F
 from django.utils import timezone
 from .models import SmsRule, SmsMessage, SmsGateway, SmsPolicy, Employee, FollowUp, WorkItem
 from .customer_api import normalize_mobile
@@ -112,17 +113,19 @@ def managers(branch):
     return Employee.objects.filter(user__branch=branch, user__is_active=True, user__role__organization=branch.organization, user__role__can_manage_users=True).select_related('user')
 
 
-def generate_scheduled(now=None):
+def generate_scheduled(now=None, heartbeat=None):
     now = now or timezone.now()
     local = timezone.localtime(now)
     today = local.date()
     for rule in SmsRule.objects.filter(enabled=True, trigger__in=['birthday', 'joining_anniversary', 'followup_due', 'followup_overdue', 'work_overdue']).select_related('organization'):
+        if heartbeat: heartbeat()
         send_at = timezone.make_aware(datetime.combine(today, time(rule.send_hour)))
         if rule.trigger in ('birthday', 'joining_anniversary'):
             field = 'date_of_birth' if rule.trigger == 'birthday' else 'joined_on'
             employees = Employee.objects.filter(user__branch__organization=rule.organization, user__branch__status='Active', user__is_active=True,
                 **{field + '__month': today.month, field + '__day': today.day}).select_related('user__branch')
             for employee in employees:
+                if heartbeat: heartbeat()
                 if getattr(employee, field) >= today: continue
                 queue(rule.organization, employee.user.branch, rule.trigger, f'{rule.trigger}:{employee.pk}:{today.year}', employee.phone, str(employee),
                       {'employee': str(employee)}, {'employee_id': employee.pk, 'event_date': str(today)}, send_at)
@@ -132,6 +135,7 @@ def generate_scheduled(now=None):
             if rule.trigger == 'followup_due': items = items.filter(due_at__gte=now, due_at__lte=now + timedelta(minutes=rule.lead_minutes))
             else: items = items.filter(due_at__lt=now)
             for item in items:
+                if heartbeat: heartbeat()
                 recipients = [item.assigned_employee]
                 if rule.trigger == 'followup_overdue': recipients += list(managers(item.inquiry.branch).exclude(pk=item.assigned_employee_id))
                 for employee in recipients:
@@ -144,6 +148,7 @@ def generate_scheduled(now=None):
                           send_at if rule.trigger == 'followup_overdue' else now)
         if rule.trigger == 'work_overdue':
             for item in WorkItem.objects.filter(organization=rule.organization, due_at__lt=now, branch__status='Active', customer__status='Active').exclude(status__in=['Submitted', 'Approved', 'Cancelled']).select_related('organization', 'branch', 'customer', 'project', 'assigned_employee__user'):
+                if heartbeat: heartbeat()
                 recipients = [item.assigned_employee] + list(managers(item.branch).exclude(pk=item.assigned_employee_id))
                 for employee in recipients:
                     work_notice(item, rule.trigger, f'work:{item.pk}:overdue:{item.due_at.isoformat()}:{item.assigned_employee_id}:{employee.pk}:{today}', send_at, employee)
@@ -154,14 +159,16 @@ def cancellation_reason(message, now=None):
     now = now or timezone.now()
     if context.get('event_date') and context['event_date'] != str(timezone.localdate(now)):
         return 'The scheduled occasion has passed.'
-    if message.branch_id and message.branch.status != 'Active': return 'Branch is inactive.'
-    if message.rule_id and not message.rule.enabled: return 'Automation rule is disabled.'
+    if message.branch_id:
+        from .models import Branch
+        if not Branch.objects.filter(pk=message.branch_id, status='Active').exists(): return 'Branch is inactive.'
+    if message.rule_id and not SmsRule.objects.filter(pk=message.rule_id, enabled=True).exists(): return 'Automation rule is disabled.'
     if context.get('customer_id'):
         from .models import Customer
         customer = Customer.objects.filter(pk=context['customer_id'], organization=message.organization, status='Active').first()
         if not customer or customer.mobile != message.recipient: return 'Customer is inactive or their mobile changed.'
     if context.get('employee_id'):
-        employee = Employee.objects.filter(pk=context['employee_id'], user__branch__organization=message.organization, user__is_active=True).first()
+        employee = Employee.objects.filter(pk=context['employee_id'], user__branch__organization=message.organization, user__branch__status='Active', user__is_active=True).first()
         if not employee: return 'Employee is inactive.'
         try:
             if normalize_mobile(employee.phone) != message.recipient: return 'Employee mobile changed.'
@@ -194,43 +201,78 @@ def quiet_until(organization, now):
     return timezone.make_aware(datetime.combine(day, time(end)))
 
 
-def dispatch_pending(now=None, limit=100):
+def eligible_messages(now):
+    return SmsMessage.objects.filter(status='Pending', scheduled_at__lte=now,
+        organization__sms_gateway__enabled=True).exclude(organization__sms_gateway__encrypted_token='').filter(
+        Q(organization__smspolicy__isnull=True) | Q(organization__smspolicy__queue_paused=False)).filter(
+        Q(campaign__isnull=True) | Q(campaign__paused=False))
+
+
+def dispatch_pending(now=None, limit=100, heartbeat=None, should_stop=None):
     now = now or timezone.now()
-    # A stopped worker may have sent before persisting its result. Never automatically resend.
-    SmsMessage.objects.filter(status='Sending', claimed_at__lt=now - timedelta(minutes=10)).update(status='Unknown', detail='Worker stopped during sending. Check provider history before sending again.', processed_at=now)
-    processed = 0
-    ids = list(SmsMessage.objects.filter(status='Pending', scheduled_at__lte=now,
-        organization__sms_gateway__enabled=True).exclude(organization__sms_gateway__encrypted_token='').order_by('scheduled_at', 'pk').values_list('pk', flat=True)[:limit])
+    # An interrupted send may have reached the provider. Such messages must not be retried.
+    SmsMessage.objects.filter(status='Sending', claimed_at__lt=now - timedelta(minutes=10)).update(
+        status='Unknown', retryable=False, detail='Worker stopped during sending. Check provider history before sending again.', processed_at=now)
+    eligible = eligible_messages(now)
+    # Reserve room for due automation so a large manual campaign cannot block reminders.
+    reserved = list(eligible.filter(rule__isnull=False).order_by('scheduled_at', 'pk').values_list('pk', flat=True)[:max(1, limit // 4)])
+    ids = reserved + list(eligible.exclude(pk__in=reserved).order_by('scheduled_at', 'pk').values_list('pk', flat=True)[:max(0, limit - len(reserved))])
+    groups = {}
+    candidates = {m.pk: m for m in SmsMessage.objects.filter(pk__in=ids).select_related('organization', 'branch', 'rule', 'campaign')}
     for pk in ids:
-        with transaction.atomic():
-            if not SmsMessage.objects.filter(pk=pk, status='Pending').update(status='Sending', claimed_at=now): continue
-        message = SmsMessage.objects.select_related('organization', 'branch', 'rule').get(pk=pk)
-        reason = cancellation_reason(message, now)
-        if reason:
-            message.status, message.detail = 'Cancelled', reason
-        else:
-            resume = quiet_until(message.organization, now)
-            if resume:
-                message.status, message.scheduled_at, message.detail = 'Pending', resume, 'Scheduled after organization quiet hours.'
-                message.save(update_fields=['status', 'scheduled_at', 'detail'])
+        message = candidates[pk]
+        key = ('campaign', message.campaign_id, message.message) if message.campaign_id else ('single', message.pk)
+        groups.setdefault(key, []).append(message)
+    processed = 0
+    for messages in groups.values():
+        for offset in range(0, len(messages), 50):
+            if should_stop and should_stop(): return processed
+            batch = messages[offset:offset + 50]
+            ready = []
+            for message in batch:
+                if heartbeat: heartbeat()
+                with transaction.atomic():
+                    if not eligible_messages(now).filter(pk=message.pk).update(status='Sending', claimed_at=now): continue
+                reason = cancellation_reason(message, now)
+                if reason:
+                    SmsMessage.objects.filter(pk=message.pk).update(status='Cancelled', detail=reason, retryable=False, processed_at=now)
+                    processed += 1
+                    continue
+                resume = quiet_until(message.organization, now)
+                if resume:
+                    SmsMessage.objects.filter(pk=message.pk).update(status='Pending', scheduled_at=resume, detail='Scheduled after organization quiet hours.')
+                    continue
+                ready.append(message)
+            if not ready: continue
+            first = ready[0]
+            # Recheck pause/gateway controls immediately before the provider request.
+            policy = SmsPolicy.objects.filter(organization=first.organization).first()
+            paused = bool(policy and policy.queue_paused)
+            if first.campaign_id:
+                from .models import SmsCampaign
+                paused = paused or SmsCampaign.objects.filter(pk=first.campaign_id, paused=True).exists()
+            gateway = SmsGateway.objects.filter(organization=first.organization, enabled=True).first()
+            batch_ids = [m.pk for m in ready]
+            if paused or not gateway or not gateway.sender_id or not gateway.encrypted_token:
+                SmsMessage.objects.filter(pk__in=batch_ids).update(status='Pending', detail='Queue paused.' if paused else 'Waiting for an enabled SMS gateway.')
                 continue
-            gateway = SmsGateway.objects.filter(organization=message.organization, enabled=True).first()
-            if not gateway or not gateway.sender_id or not gateway.encrypted_token:
-                message.status, message.detail = 'Pending', 'Waiting for an enabled SMS gateway.'
-                message.save(update_fields=['status', 'detail'])
-                continue
+            status, detail, retryable, sms_count = 'Queued', 'Provider accepted the message. Handset delivery is not confirmed.', False, None
             try:
                 token = sparrow.decrypt_token(gateway.encrypted_token)
-                message.sender_id = gateway.sender_id
-                message.sms_count = sparrow.send(token, gateway.sender_id, message.recipient, message.message)
-                message.status, message.detail = 'Queued', 'Provider accepted the message. Handset delivery is not confirmed.'
+                if heartbeat: heartbeat()
+                SmsMessage.objects.filter(pk__in=batch_ids).update(attempts=F('attempts') + 1, retryable=False)
+                count = sparrow.send(token, gateway.sender_id, ','.join(m.recipient for m in ready), first.message)
+                if count < len(ready):
+                    raise sparrow.ProviderError('Provider accepted fewer messages than this batch. Check provider history before sending again.', uncertain=True)
+                sms_count = count // len(ready) if count % len(ready) == 0 else None
             except sparrow.CredentialsError as error:
-                message.status, message.detail = 'Failed', str(error)
+                status, detail, retryable = 'Failed', str(error), True
             except sparrow.ProviderError as error:
-                message.status, message.detail = ('Unknown' if error.uncertain else 'Failed'), error.detail
+                status, detail, retryable = ('Unknown' if error.uncertain else 'Failed'), error.detail, not error.uncertain
             except Exception:
-                message.status, message.detail = 'Unknown', 'Unexpected sending interruption. Check provider history before sending again.'
-        message.processed_at = now
-        message.save(update_fields=['status', 'detail', 'sender_id', 'sms_count', 'processed_at'])
-        processed += 1
+                status, detail = 'Unknown', 'Unexpected sending interruption. Check provider history before sending again.'
+            SmsMessage.objects.filter(pk__in=batch_ids).update(status=status, detail=detail, sender_id=gateway.sender_id,
+                sms_count=sms_count, retryable=retryable, processed_at=now)
+            processed += len(ready)
+            if heartbeat: heartbeat()
     return processed

@@ -109,7 +109,7 @@ def send(token, sender_id, recipient, message):
     data = provider_request(SEND_URL, token=token, fields={'from': sender_id, 'to': recipient, 'text': message})
     try:
         count = int(data['count'])
-        if not 0 < count <= 100:
+        if not 0 < count <= 100 * len(recipient.split(',')):
             raise ValueError
         return count
     except (KeyError, ValueError, TypeError):

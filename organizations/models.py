@@ -492,12 +492,43 @@ class SmsPolicy(models.Model):
     quiet_hours_enabled = models.BooleanField(default=True)
     quiet_start_hour = models.PositiveSmallIntegerField(default=20)
     quiet_end_hour = models.PositiveSmallIntegerField(default=8)
+    queue_paused = models.BooleanField(default=False)
     updated_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
     updated_at = models.DateTimeField(auto_now=True)
 
 
+class SmsCampaign(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    branch = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.PROTECT)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64)
+    audience = models.CharField(max_length=30)
+    message = models.TextField(max_length=1000)
+    scheduled_at = models.DateTimeField()
+    recipient_count = models.PositiveIntegerField(default=0)
+    skipped_count = models.PositiveIntegerField(default=0)
+    paused = models.BooleanField(default=False)
+    created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_sms_campaign_request')]
+
+
+class SmsWorkerState(models.Model):
+    name = models.CharField(max_length=30, primary_key=True, default='main')
+    lease_owner = models.CharField(max_length=36, blank=True)
+    lease_until = models.DateTimeField(null=True)
+    heartbeat_at = models.DateTimeField(null=True)
+    last_generated_at = models.DateTimeField(null=True)
+    last_finished_at = models.DateTimeField(null=True)
+    last_error = models.CharField(max_length=300, blank=True)
+
+
 class SmsMessage(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    campaign = models.ForeignKey(SmsCampaign, null=True, blank=True, on_delete=models.PROTECT, related_name='messages')
     branch = models.ForeignKey(Branch, null=True, on_delete=models.PROTECT)
     rule = models.ForeignKey(SmsRule, null=True, on_delete=models.PROTECT)
     event_key = models.CharField(max_length=200)
@@ -513,6 +544,8 @@ class SmsMessage(models.Model):
     sms_count = models.PositiveIntegerField(null=True)
     requested_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
     claimed_at = models.DateTimeField(null=True)
+    attempts = models.PositiveIntegerField(default=0)
+    retryable = models.BooleanField(default=False)
     processed_at = models.DateTimeField(null=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

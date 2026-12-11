@@ -43,3 +43,7 @@ Projects now includes a full detail view, edit/save/cancel, phase history, statu
 ### Work/site visits and SMS automation (11 December 2026)
 
 [Change 10](docs/requirements/DEPLOYMENT_CHECK_10.md) adds linked tasks/site visits, project-issue reassignment, independent review, history, protected attachments, site-visit exports and persistent SMS rules/templates/schedules/history. Apply migrations through 0018 and deploy both applications. Install `deploy/sms-worker.service`/`.timer` to process scheduled messages without an open browser; new event rules default to disabled. Configure private `SMS_MEDIA_ROOT` storage and back it up separately from the database. No live SMS is sent by migrations or tests.
+
+### Bulk SMS campaigns and queue management
+
+[Change 12](docs/requirements/DEPLOYMENT_CHECK_12.md) adds selected/all-customer/all-employee audiences, branch filters, campaign snapshots, provider batching, queue pause/cancel/retry controls and scheduler health. Apply migration 0021 and rebuild the frontend. Development `runserver` supervises a sender; production uses the updated continuous `sms-worker.service` installed by `deploy/update.sh`. Restart an existing development server once. Configure the existing encrypted gateway token/sender and enable the desired automation rules.
