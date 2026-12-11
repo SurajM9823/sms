@@ -1,10 +1,10 @@
 """Reconciled server-side operational reporting; each dataset declares its date basis."""
 from decimal import Decimal
 from django.core.exceptions import PermissionDenied
-from django.db.models import Q, Count, Sum
+from django.db.models import Q, Count, Sum, Prefetch
 from django.http import JsonResponse
 from django.utils import timezone
-from .models import Customer, Inquiry, CustomerActivity, Sale, Project, WorkItem, FollowUp, DailyReport, FieldReport, SmsMessage
+from .models import Customer, Inquiry, CustomerActivity, Sale, Project, WorkItem, WorkEvent, FollowUp, DailyReport, FieldReport, SmsMessage
 from .workspace_api import endpoint, dates, filtered_branch, paginate, integer, InvalidRequest
 from .workspace_exports import export_response
 from . import work_api
@@ -50,10 +50,13 @@ def bases(scope):
 
 DATE_FIELDS = {'customers': 'created_at__date', 'inquiries': 'created_at__date', 'sales': 'date',
                'projects': 'created_at__date', 'work': 'due_at__date', 'visits': 'occurred_at__date',
-               'site-visits': 'occurred_at__date', 'followups': 'due_at__date', 'daily': 'date', 'field': 'date', 'sms': 'created_at__date'}
+               'employee-work': 'due_at__date', 'site-visits': 'occurred_at__date',
+               'followups': 'due_at__date', 'daily': 'date', 'field': 'date', 'sms': 'created_at__date'}
 DATE_LABELS = {'customers': 'Customer registration date', 'inquiries': 'Inquiry registration date', 'sales': 'Sale date',
                'projects': 'Project creation date', 'work': 'Task due date', 'visits': 'Actual interaction date',
-               'site-visits': 'Actual visit/meeting date', 'followups': 'Follow-up due date', 'daily': 'Report date', 'field': 'Report date', 'sms': 'Message creation date'}
+               'employee-work': 'Task due date or work submission date',
+               'site-visits': 'Actual visit/meeting date', 'followups': 'Follow-up due date',
+               'daily': 'Report date', 'field': 'Report date', 'sms': 'Message creation date'}
 
 
 def scoped_period(request, key, queryset):
@@ -118,10 +121,13 @@ def dataset(request, section, base):
         cols(('name','Project'),*common,('project_type','Type'),('phase','Phase'),('status','Status'),('employee','Employee'),('location','Site address'),('quantity','Expected quantity'),('unit','Unit'),('estimate','Estimated value'),('currency','Currency'),('completion','Expected completion'),('notes','Notes'))
         base = base.select_related('customer','branch','project_type','stage','assigned_employee__user')
         def record(r): return {'id':r.pk,'name':r.name,'customer':r.customer.name,'mobile':r.customer.mobile,'branch':r.branch.name,'project_type':r.project_type.name if r.project_type else '', 'phase':r.stage.name if r.stage else '', 'status':r.status,'employee':str(r.assigned_employee) if r.assigned_employee else '', 'location':r.site_address,'quantity':str(r.expected_quantity or ''),'unit':r.quantity_unit,'estimate':str(r.estimated_value or ''),'currency':r.currency,'completion':date_string(r.expected_completion),'notes':r.notes,'_url':f'/projects/{r.pk}'}
-    elif section == 'work':
-        cols(('title','Task / issue'),*common,('project','Project'),('work_type','Work type'),('employees','Employees'),('categories','Products / categories'),('status','Status'),('priority','Priority'),('due','Due'),('actual','Actual visit/work'),('people','People met / phone'),('discussed','Discussed'),('location','Location'),('latitude','Latitude'),('longitude','Longitude'),('outcome','Outcome'),('next_action','Next action'),('next_date','Next date'),('files','Photos / documents'))
-        base = base.prefetch_related('attachments')
-        def record(r): return {'id':r.pk,'title':r.title,'customer':r.customer.name,'mobile':r.customer.mobile,'branch':r.branch.name,'project':r.project.name if r.project else '', 'work_type':r.work_type,'employees':selections(r,'assigned_employees',r.assigned_employee),'categories':names(r.categories.all()),'status':r.status,'priority':r.priority,'due':date_string(r.due_at),'actual':date_string(r.occurred_at),'people':people_text(r.met_contacts),'discussed':r.discussed,'location':r.location,'latitude':str(r.latitude) if r.latitude is not None else '', 'longitude':str(r.longitude) if r.longitude is not None else '', 'outcome':r.outcome,'next_action':r.next_action,'next_date':date_string(r.next_date),'files':', '.join(a.original_name for a in r.attachments.all()),'_url':f'/work/{r.pk}'}
+    elif section in ('work', 'employee-work'):
+        cols(('title','Task / issue'),*common,('project','Project'),('work_type','Work type'),('employees','Employees'),('categories','Products / categories'),('status','Status'),('priority','Priority'),('due','Due'),('submitted','Submitted at'),('actual','Actual visit/work'),('people','People met / phone'),('discussed','Discussed'),('location','Location'),('latitude','Latitude'),('longitude','Longitude'),('outcome','Outcome'),('next_action','Next action'),('next_date','Next date'),('files','Photos / documents'))
+        base = base.prefetch_related(
+            'attachments',
+            Prefetch('events', queryset=WorkEvent.objects.filter(action='submit').only('pk', 'work_id', 'created_at').order_by('-created_at'), to_attr='submission_events'),
+        )
+        def record(r): return {'id':r.pk,'title':r.title,'customer':r.customer.name,'mobile':r.customer.mobile,'branch':r.branch.name,'project':r.project.name if r.project else '', 'work_type':r.work_type,'employees':selections(r,'assigned_employees',r.assigned_employee),'categories':names(r.categories.all()),'status':r.status,'priority':r.priority,'due':date_string(r.due_at),'submitted':date_string(r.submission_events[0].created_at if r.submission_events else None),'actual':date_string(r.occurred_at),'people':people_text(r.met_contacts),'discussed':r.discussed,'location':r.location,'latitude':str(r.latitude) if r.latitude is not None else '', 'longitude':str(r.longitude) if r.longitude is not None else '', 'outcome':r.outcome,'next_action':r.next_action,'next_date':date_string(r.next_date),'files':', '.join(a.original_name for a in r.attachments.all()),'_url':f'/work/{r.pk}'}
     elif section in ('visits','site-visits'):
         cols(*common,('type','Activity'),('actual','Actual date'),('project','Project'),('employees','Employees / recorded by'),('categories','Products / categories'),('people','People met / phone'),('discussed','Discussed'),('location','Location'),('latitude','Latitude'),('longitude','Longitude'),('status','Review status'),('outcome','Outcome / notes'),('next_action','Next action'),('next_date','Next date'),('files','Photos / documents'))
         base = base.select_related('customer','branch','recorded_by','work_item__project','work_item__assigned_employee__user').prefetch_related('work_item__assigned_employees__user','work_item__categories','work_item__attachments')
@@ -153,6 +159,7 @@ def apply_filters(request, section, queryset):
         'sales': {'employee':'employees__pk','category':'categories__pk'},
         'projects': {'status':'status','type':'project_type__name','phase':'stage__name','employee':'assigned_employee_id'},
         'work': {'status':'status','type':'work_type','employee':'assigned_employees__pk','category':'categories__pk'},
+        'employee-work': {'status':'status','type':'work_type','employee':'assigned_employees__pk','category':'categories__pk'},
         'visits': {'status':'work_item__status','type':'activity_type','employee':'recorded_by__employee__pk'},
         'site-visits': {'status':'work_item__status','type':'activity_type','employee':'work_item__assigned_employees__pk','category':'work_item__categories__pk'},
         'followups': {'status':'status','type':'action','employee':'assigned_employee_id'},
@@ -164,7 +171,7 @@ def apply_filters(request, section, queryset):
             if key in ('employee','category'): value = integer(value,key)
             if key=='employee' and section=='inquiries': queryset=queryset.filter(Q(assigned_employees__pk=value)|Q(assigned_employee_id=value))
             elif key=='employee' and section=='sales': queryset=queryset.filter(Q(employees__pk=value)|Q(employee_id=value))
-            elif key=='employee' and section=='work': queryset=queryset.filter(Q(assigned_employees__pk=value)|Q(assigned_employee_id=value))
+            elif key=='employee' and section in ('work','employee-work'): queryset=queryset.filter(Q(assigned_employees__pk=value)|Q(assigned_employee_id=value))
             elif key=='employee' and section=='site-visits': queryset=queryset.filter(Q(work_item__assigned_employees__pk=value)|Q(work_item__assigned_employee_id=value)|Q(work_item__isnull=True,recorded_by__employee__pk=value))
             elif key=='status' and section in ('visits','site-visits') and value=='Recorded activity': queryset=queryset.filter(work_item__isnull=True)
             else: queryset=queryset.filter(**{field:value})
@@ -175,6 +182,7 @@ def apply_filters(request, section, queryset):
                   'sales':['customer__name','customer__mobile','reference','notes','categories__name'],
                   'projects':['name','customer__name','customer__mobile','site_address','notes'],
                   'work':['title','customer__name','customer__mobile','location','met_contacts','discussed','outcome'],
+                  'employee-work':['title','customer__name','customer__mobile','location','met_contacts','discussed','outcome'],
                   'visits':['customer__name','customer__mobile','notes'], 'site-visits':['customer__name','customer__mobile','notes','work_item__met_contacts','work_item__discussed','work_item__location','work_item__outcome'],
                   'followups':['inquiry__customer__name','inquiry__customer__mobile','notes','outcome_notes'],
                   'daily':['employee__user__first_name','employee__user__last_name','work_completed','work_pending','remarks'],
@@ -189,7 +197,7 @@ def apply_filters(request, section, queryset):
 def filter_options(section, queryset):
     fields = {'customers':('status','customer_type',None),'inquiries':('status','source',None),
               'sales':(None,None,None),'projects':('status','project_type__name','stage__name'),
-              'work':('status','work_type',None),'visits':('work_item__status','activity_type',None),
+              'work':('status','work_type',None),'employee-work':('status','work_type',None),'visits':('work_item__status','activity_type',None),
               'site-visits':('work_item__status','activity_type',None),'followups':('status','action',None),
               'daily':(None,None,None),'field':(None,None,None),'sms':('status','trigger',None)}
     result = {}
@@ -214,6 +222,55 @@ def reports(request):
         if request.GET.get('format'):
             return export_response(request,'Overall branch report',[c['label'] for c in columns],([row[c['key']] for c in columns] for row in result))
         return JsonResponse({'section':section,'summary':totals,'results':result,'columns':columns,'count':len(result),'page':1,'page_size':len(result) or 15,'total_pages':1,'date_basis':'Each module uses its own named date basis.','date_bases':DATE_LABELS})
+    if section == 'employee-work':
+        due_work = period_rows['work']
+        submitted_work = dates(
+            request,
+            filtered_branch(request, datasets['work'], 'branch_id'),
+            'events__created_at__date',
+        ).filter(events__action='submit')
+        population = (due_work | submitted_work).distinct()
+        queryset = apply_filters(request, section, population)
+        queryset, serialize, columns = dataset(request, 'work', queryset)
+        submitted_ids = set(submitted_work.filter(
+            pk__in=queryset.values('pk'),
+        ).values_list('pk', flat=True))
+        employee_queryset = filtered_branch(request, request.scope.employees.select_related('user'), 'user__branch_id')
+        if not request.scope.manage_employees:
+            employee_queryset = employee_queryset.filter(user=request.scope.user)
+        if request.GET.get('employee') and request.GET['employee'] != 'all':
+            employee_queryset = employee_queryset.filter(pk=integer(request.GET['employee'], 'employee'))
+        employee_summary = {
+            employee.pk: {
+                'employee_id': employee.pk, 'employee': str(employee),
+                'tasks': 0, 'visits': 0, 'submitted': 0, 'open': 0,
+            }
+            for employee in employee_queryset
+        }
+        for item in queryset:
+            assigned = list(item.assigned_employees.all()) or [item.assigned_employee]
+            for employee in assigned:
+                if employee.pk not in employee_summary:
+                    continue
+                totals_for_employee = employee_summary[employee.pk]
+                totals_for_employee['tasks'] += 1
+                totals_for_employee['visits'] += item.work_type in ('Site visit', 'Measurement', 'Meeting')
+                totals_for_employee['submitted'] += item.pk in submitted_ids
+                totals_for_employee['open'] += item.status in ('Assigned', 'In Progress', 'Returned')
+        if request.GET.get('format'):
+            return export_response(
+                request, 'Employee daily work report', [column['label'] for column in columns],
+                ([serialize(item).get(column['key'], '') for column in columns] for item in queryset),
+            )
+        response = paginate(request, queryset, serialize)
+        import json
+        content = json.loads(response.content)
+        content.update(
+            section=section, columns=columns, date_basis=DATE_LABELS[section], summary=totals,
+            filter_options=filter_options('employee-work', population),
+            employee_summary=sorted(employee_summary.values(), key=lambda row: row['employee'].casefold()),
+        )
+        return JsonResponse(content)
     if section not in datasets: raise InvalidRequest('Choose a supported report section.')
     queryset=apply_filters(request,section,period_rows[section])
     queryset,serialize,columns=dataset(request,section,queryset)

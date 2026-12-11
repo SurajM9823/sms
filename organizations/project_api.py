@@ -2,12 +2,13 @@
 from django import forms
 from django.db.models import Q
 from django.db import IntegrityError, transaction
-from django.http import JsonResponse
+from django.http import JsonResponse, FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from decimal import Decimal, InvalidOperation
+import hashlib
 import csv, io, zipfile, xml.etree.ElementTree as ET
-from .models import Project, ProjectType, ProjectStage, Customer, Inquiry, ProjectContact, ProjectActivity, ProjectStageChange, CustomerActivity
+from .models import Project, ProjectType, ProjectStage, Customer, Inquiry, ProjectContact, ProjectActivity, ProjectStageChange, ProjectAttachment, CustomerActivity
 from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, InvalidRequest, dates
 from .workspace_exports import export_response
 
@@ -59,7 +60,7 @@ class ProjectForm(forms.ModelForm):
             if values.get(field) is not None and values[field] < 0: self.add_error(field, 'Use a non-negative value.')
         return values
 
-def serialize(p):
+def serialize(p, detail=False):
     # Optional project sub-records must never prevent the core detail page from loading.
     try: contacts = list(p.contacts.values('id','role','name','organization_name','mobile','email','address','notes'))
     except Exception: contacts = []
@@ -67,7 +68,10 @@ def serialize(p):
     except Exception: activities = []
     try: history = [{'id': x.pk, 'from_stage': x.from_stage, 'to_stage': x.to_stage, 'reason': x.reason, 'changed_at': x.changed_at.isoformat()} for x in p.stage_changes.all()]
     except Exception: history = []
-    return {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
+    data = {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
+    if detail:
+        data['attachments'] = [{'id': a.pk, 'name': a.original_name, 'caption': a.caption, 'uploaded_by': a.uploaded_by.get_full_name() or a.uploaded_by.username if a.uploaded_by else 'Former user', 'created_at': a.created_at.isoformat()} for a in p.attachments.select_related('uploaded_by')]
+    return data
 
 def rows(scope):
     return Project.objects.filter(organization=scope.organization, branch__in=scope.branches).select_related('customer','inquiry','branch','project_type','stage','assigned_employee__user')
@@ -264,7 +268,7 @@ def detail(request, pk):
             if old_status != row.status or old_employee != row.assigned_employee_id:
                 from django.utils import timezone
                 ProjectActivity.objects.create(project=row, activity_type='Project updated', notes=f'Status: {old_status} -> {row.status}. Employee: {old_employee_name} -> {str(row.assigned_employee) if row.assigned_employee else "Unassigned"}.', occurred_at=timezone.now(), recorded_by=request.user)
-    return JsonResponse(serialize(rows(request.scope).get(pk=row.pk)))
+    return JsonResponse(serialize(rows(request.scope).get(pk=row.pk), detail=True))
 
 @endpoint(['POST'])
 def contact(request, pk):
@@ -308,3 +312,65 @@ def catalogs(request):
         model = ProjectType if kind == 'type' else ProjectStage
         obj, _ = model.objects.get_or_create(organization=scope.organization, name=name)
     return JsonResponse({'types': list(ProjectType.objects.filter(organization=scope.organization, active=True).values('id','name')), 'stages': list(ProjectStage.objects.filter(organization=scope.organization, active=True).values('id','name','position'))})
+
+
+@endpoint(['POST'])
+def attachment_upload(request, pk):
+    from pathlib import Path
+    require_project_manager(request.scope)
+    project = get_object_or_404(rows(request.scope), pk=pk)
+    upload = request.FILES.get('file')
+    if not upload or not 0 < upload.size <= 5 * 1024 * 1024:
+        raise InvalidRequest('Choose an image or PDF up to 5 MB.')
+    suffix = Path(upload.name).suffix.lower()
+    header = upload.read(16)
+    upload.seek(0)
+    signatures = {'.pdf': header.startswith(b'%PDF-'), '.png': header.startswith(b'\x89PNG\r\n\x1a\n'),
+                  '.jpg': header.startswith(b'\xff\xd8\xff'), '.jpeg': header.startswith(b'\xff\xd8\xff'),
+                  '.webp': header.startswith(b'RIFF') and header[8:12] == b'WEBP'}
+    if not signatures.get(suffix):
+        raise InvalidRequest('Choose a valid PNG, JPEG, WebP image or PDF file.')
+    digest = hashlib.sha256()
+    for chunk in upload.chunks():
+        digest.update(chunk)
+    upload.seek(0)
+    checksum = digest.hexdigest()
+    previous = project.attachments.filter(sha256=checksum).first()
+    if previous:
+        return JsonResponse({'id': previous.pk, 'name': previous.original_name})
+    caption = forms.CharField(max_length=500, required=False).clean(request.POST.get('caption', ''))
+    record = ProjectAttachment(project=project, file=upload, original_name=Path(upload.name).name[:200],
+                               caption=caption, sha256=checksum, uploaded_by=request.user)
+    try:
+        with transaction.atomic():
+            locked = get_object_or_404(Project.objects.select_for_update().filter(
+                organization=request.scope.organization, branch__in=request.scope.branches), pk=pk)
+            existing = locked.attachments.filter(sha256=checksum).first()
+            if existing:
+                return JsonResponse({'id': existing.pk, 'name': existing.original_name})
+            if locked.attachments.count() >= 20:
+                raise InvalidRequest('A project can hold at most 20 attachments.')
+            record.project = locked
+            record.save()
+    except Exception:
+        if record.file.name and record.file._committed:
+            record.file.delete(save=False)
+        raise
+    return JsonResponse({'id': record.pk, 'name': record.original_name}, status=201)
+
+
+@endpoint(['GET'])
+def attachment_download(request, pk, attachment_id):
+    from pathlib import Path
+    project = get_object_or_404(rows(request.scope), pk=pk)
+    attachment = get_object_or_404(ProjectAttachment, pk=attachment_id, project=project)
+    image_types = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}
+    image_type = image_types.get(Path(attachment.original_name).suffix.lower()) if request.GET.get('preview') == '1' else None
+    try:
+        response = FileResponse(attachment.file.open('rb'), as_attachment=not bool(image_type),
+                                filename=attachment.original_name, content_type=image_type or 'application/octet-stream')
+    except FileNotFoundError:
+        raise InvalidRequest('This attachment is unavailable. Contact the administrator.')
+    response['X-Content-Type-Options'] = 'nosniff'
+    response['Content-Security-Policy'] = "default-src 'none'"
+    return response

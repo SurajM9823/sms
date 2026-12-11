@@ -229,6 +229,25 @@ class ProjectActivity(models.Model):
         ordering = ['-occurred_at', '-pk']
 
 
+def project_attachment_path(instance, filename):
+    import uuid
+    from pathlib import Path
+    return f'projects/{instance.project_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class ProjectAttachment(models.Model):
+    project = models.ForeignKey(Project, on_delete=models.PROTECT, related_name='attachments')
+    file = models.FileField(upload_to=project_attachment_path)
+    original_name = models.CharField(max_length=200)
+    caption = models.CharField(max_length=500, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
+    uploaded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['project', 'sha256'], condition=models.Q(sha256__gt=''), name='unique_project_attachment_content')]
+
+
 class FollowUp(models.Model):
     ACTIONS = [(v, v) for v in ['Call', 'Showroom meeting', 'Site visit', 'Send quotation', 'Measurement', 'Other']]
     OUTCOMES = [(v, v) for v in ['Customer interested', 'Wants more time', 'Needs site visit', 'Quotation required', 'Purchased', 'Not interested', 'Other']]

@@ -66,7 +66,8 @@ class WorkForm(forms.ModelForm):
     class Meta:
         model = WorkItem
         fields = ['branch', 'customer', 'inquiry', 'project', 'title', 'work_type', 'priority',
-                  'assigned_employee', 'assigned_employees', 'categories', 'due_at', 'location', 'instructions', 'request_id']
+                  'assigned_employee', 'assigned_employees', 'categories', 'due_at', 'location', 'latitude',
+                  'longitude', 'instructions', 'request_id']
 
     def __init__(self, *args, scope, **kwargs):
         super().__init__(*args, **kwargs)
