@@ -91,13 +91,17 @@ def create_campaign(scope, user, data):
     if not recipients: raise InvalidRequest('There are no active recipients with valid mobile numbers in this audience.')
     organization_name, _ = saved_identity(scope.organization.pk)
     branch_names = dict(Branch.objects.filter(organization=scope.organization).values_list('pk', 'name'))
+    campaign_date = timezone.localtime(scheduled_at).date().isoformat()
     # Validate all rendered messages before saving the campaign or any recipient rows.
     for recipient in recipients:
         context = recipient['context']
         recipient['message'] = render_message(text, organization_name, branch_names.get(recipient['branch_id'], ''),
             {'recipient_name': recipient['recipient_name'], 'mobile': recipient['recipient'],
              'customer': recipient['recipient_name'] if context.get('customer_id') else '',
-             'employee': recipient['recipient_name'] if context.get('employee_id') else ''})
+             'customer_name': recipient['recipient_name'] if context.get('customer_id') else '',
+             'employee': recipient['recipient_name'] if context.get('employee_id') else '',
+             'employee_name': recipient['recipient_name'] if context.get('employee_id') else '',
+             'date': campaign_date})
     try:
         with transaction.atomic():
             campaign = SmsCampaign.objects.create(organization=scope.organization, branch=branch, request_id=request_id,

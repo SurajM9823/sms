@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q, F
 from django.utils import timezone
-from .models import SmsRule, SmsMessage, SmsGateway, SmsPolicy, Employee, FollowUp, WorkItem
+from .models import SmsRule, SmsMessage, SmsGateway, SmsPolicy, Employee, FollowUp, WorkItem, Organization
 from .customer_api import normalize_mobile
 from . import sparrow
 from .sms_rendering import PLACEHOLDERS, validate_template, saved_identity, render_message
@@ -30,7 +30,10 @@ RULES = {
 
 def seed_rules(organization):
     for trigger, (_, _, template) in RULES.items():
-        SmsRule.objects.get_or_create(organization=organization, trigger=trigger, defaults={'template': template})
+        rule, created = SmsRule.objects.get_or_create(organization=organization, trigger=trigger,
+            defaults={'template': template, 'enabled': trigger == 'birthday'})
+        if trigger == 'birthday' and not created:
+            SmsRule.objects.filter(pk=rule.pk, enabled=False, updated_by__isnull=True).update(enabled=True)
 
 
 def queue(organization, branch, trigger, event_key, recipient, recipient_name, values, context=None, scheduled_at=None):
@@ -107,6 +110,12 @@ def generate_scheduled(now=None, heartbeat=None):
     now = now or timezone.now()
     local = timezone.localtime(now)
     today = local.date()
+    existing_birthdays = SmsRule.objects.filter(trigger='birthday').values('organization_id')
+    SmsRule.objects.bulk_create([
+        SmsRule(organization_id=organization_id, trigger='birthday', enabled=True, template=RULES['birthday'][2])
+        for organization_id in Organization.objects.exclude(pk__in=existing_birthdays).values_list('pk', flat=True)
+    ], ignore_conflicts=True)
+    SmsRule.objects.filter(trigger='birthday', enabled=False, updated_by__isnull=True).update(enabled=True)
     for rule in SmsRule.objects.filter(enabled=True, trigger__in=['birthday', 'joining_anniversary', 'followup_due', 'followup_overdue', 'work_overdue']).select_related('organization'):
         if heartbeat: heartbeat()
         send_at = timezone.make_aware(datetime.combine(today, time(rule.send_hour)))

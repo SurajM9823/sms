@@ -2,10 +2,12 @@
 import re
 from string import Formatter
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 from .models import Organization, Branch
 
 PLACEHOLDERS = ['organization', 'organization_name', 'company_name', 'organization_label', 'branch', 'branch_name',
-                'recipient_name', 'customer', 'mobile', 'employee', 'inquiry', 'reference', 'amount', 'title', 'project', 'phase', 'due_at']
+                'recipient_name', 'customer', 'customer_name', 'mobile', 'employee', 'employee_name', 'inquiry',
+                'reference', 'reference_number', 'amount', 'date', 'title', 'project', 'phase', 'due_at']
 
 
 def validate_template(template):
@@ -37,6 +39,10 @@ def render_message(template, organization_name, branch_name='', values=None):
                   branch=branch_name, branch_name=branch_name,
                   organization_label=organization_name + (f' - {branch_name}' if branch_name else ''))
     fields['recipient_name'] = fields['recipient_name'] or fields['customer'] or fields['employee']
+    fields['customer_name'] = fields['customer_name'] or fields['customer']
+    fields['employee_name'] = fields['employee_name'] or fields['employee']
+    fields['reference_number'] = fields['reference_number'] or fields['reference']
+    fields['date'] = fields['date'] or timezone.localdate().isoformat()
     text = template.format(**fields).strip()
     def included(name):
         return bool(name and re.search(r'(?<!\w)' + re.escape(name.casefold()) + r'(?!\w)', text.casefold()))
