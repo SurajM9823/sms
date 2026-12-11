@@ -27,9 +27,14 @@ def run_cycle(limit=100, generate_only=False, should_stop=None):
 
     try:
         if generate_only or not state.last_generated_at or state.last_generated_at <= now - timedelta(seconds=30):
+            from .notifications import generate_reminders
+            generate_reminders(heartbeat=heartbeat)
             generate_scheduled(heartbeat=heartbeat)
             SmsWorkerState.objects.filter(pk='main', lease_owner=owner).update(last_generated_at=timezone.now())
         heartbeat(True)
+        if not generate_only:
+            from .notification_push import dispatch_push
+            dispatch_push(limit=min(limit, 20), heartbeat=heartbeat, should_stop=should_stop)
         count = 0 if generate_only else dispatch_pending(limit=limit, heartbeat=heartbeat, should_stop=should_stop)
         SmsWorkerState.objects.filter(pk='main', lease_owner=owner).update(last_finished_at=timezone.now())
         return count

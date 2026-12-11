@@ -198,6 +198,13 @@ def complete(request, pk):
                     outcome_notes=completion.cleaned_data['outcome_notes'], completed_by=request.user, completed_at=now, completion_fingerprint=fingerprint(data), version=F('version') + 1)
         if not changed:
             raise InvalidRequest('This follow-up changed since you opened it. Refresh follow-ups before trying again.')
+        from .notifications import emit, supervisors
+        recipients = list(supervisors(row.inquiry.branch))
+        if row.assigned_employee_id: recipients.append(row.assigned_employee.user)
+        emit(row.inquiry.customer.organization, recipients, f'followup-complete:{row.pk}', 'followup_completed',
+            f'Follow-up completed: {row.inquiry.customer.name}',
+            f"{row.action}: {completion.cleaned_data['outcome']}\n{completion.cleaned_data['outcome_notes']}",
+            f'/customers/{row.inquiry.customer_id}/followups', request.user.pk)
         if next_form:
             save_schedule(next_form, row.inquiry, request.user, fingerprint(next_data), previous=row)
         CustomerActivity.objects.create(customer=row.inquiry.customer, inquiry=row.inquiry, branch=row.inquiry.branch,

@@ -115,6 +115,11 @@ def save_chat_message(conversation_id, sender, content, files=None):
                 .values_list('user_id', flat=True)
             )
             payload = message_data(message)
+            from .notifications import emit
+            emit(conversation.organization, recipients, f'chat-message:{message.pk}', 'chat_message',
+                f'{payload["sender"]["name"]} sent a message',
+                cleaned or ', '.join(item['name'] for item in payload['attachments']),
+                f'/chat?conversation={conversation.pk}', sender.pk)
     except Exception:
         for attachment in saved_files:
             if attachment.file.name and attachment.file._committed:

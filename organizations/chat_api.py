@@ -184,6 +184,9 @@ def mark_read(request, pk):
     membership = get_object_or_404(ChatMembership, conversation=conversation, user=request.user)
     membership.last_read_at = timezone.now()
     membership.save(update_fields=['last_read_at'])
+    from .models import Notification
+    Notification.objects.filter(recipient=request.user, organization=request.scope.organization, kind='chat_message',
+        url=f'/chat?conversation={conversation.pk}', created_at__lte=membership.last_read_at, read_at__isnull=True).update(read_at=membership.last_read_at)
     return JsonResponse({'conversation_id': conversation.pk, 'last_read_at': membership.last_read_at.isoformat()})
 
 

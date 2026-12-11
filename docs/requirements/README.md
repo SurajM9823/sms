@@ -6,6 +6,7 @@ The product follows customers from first contact through inquiries, follow-ups, 
 
 | Document | Read it for |
 | --- | --- |
+| [Change 13 deployment check](DEPLOYMENT_CHECK_13.md) | Persistent notification inbox, workflow alerts, WebSocket delivery and browser Web Push |
 | [Project requirements](PROJECT_REQUIREMENTS.md) | Module requirements, fields, workflows, business rules, reports, UI boundaries and acceptance criteria |
 | [Open decisions](OPEN_DECISIONS.md) | Questions that need business answers, scope ambiguities and suggested starting positions |
 | [Current state and implementation plan](IMPLEMENTATION_PLAN.md) | What exists in this repository, what is still a prototype, dependencies and the proposed order of work |

@@ -7,3 +7,4 @@ class OrganizationsConfig(AppConfig):
 
     def ready(self):
         from . import sms_events  # noqa: F401
+        from . import notification_events  # noqa: F401

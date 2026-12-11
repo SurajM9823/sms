@@ -1,5 +1,6 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.utils import timezone
 
 
 class CustomerType(models.Model):
@@ -582,6 +583,44 @@ class SmsMessage(models.Model):
     class Meta:
         ordering = ['-created_at', '-pk']
         constraints = [models.UniqueConstraint(fields=['organization', 'event_key'], name='unique_sms_event')]
+
+
+class Notification(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
+    event_key = models.CharField(max_length=220)
+    kind = models.CharField(max_length=40)
+    title = models.CharField(max_length=200)
+    body = models.TextField(max_length=2000)
+    url = models.CharField(max_length=300)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-pk']
+        constraints = [models.UniqueConstraint(fields=['recipient', 'event_key'], name='unique_user_notification_event')]
+        indexes = [models.Index(fields=['recipient', 'read_at', '-id'], name='notification_inbox_idx')]
+
+
+class PushSubscription(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='push_subscriptions')
+    endpoint_hash = models.CharField(max_length=64, unique=True)
+    subscription = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class NotificationDelivery(models.Model):
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE)
+    subscription = models.ForeignKey(PushSubscription, on_delete=models.CASCADE)
+    status = models.CharField(max_length=12, default='Pending')
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+    detail = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['notification', 'subscription'], name='unique_notification_push')]
+        indexes = [models.Index(fields=['status', 'next_attempt_at'], name='notification_push_due_idx')]
 
 
 class ChatConversation(models.Model):

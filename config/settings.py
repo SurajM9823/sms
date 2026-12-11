@@ -55,6 +55,9 @@ INSTALLED_APPS = [
 ]
 
 ASGI_APPLICATION = 'config.asgi.application'
+WEBPUSH_PUBLIC_KEY = os.getenv('WEBPUSH_PUBLIC_KEY', '').strip()
+WEBPUSH_PRIVATE_KEY = os.getenv('WEBPUSH_PRIVATE_KEY', '').strip()
+WEBPUSH_SUBJECT = os.getenv('WEBPUSH_SUBJECT', '').strip()
 if DEBUG:
     CHANNEL_LAYERS = {'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}}
 else:

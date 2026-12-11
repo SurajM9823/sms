@@ -59,6 +59,16 @@ def me(request):
 @never_cache
 @require_POST
 def sign_out(request):
+    if request.user.is_authenticated and request.content_type == 'application/json':
+        try:
+            import hashlib
+            from .models import PushSubscription
+            data = json.loads(request.body)
+            endpoint = data.get('push_endpoint') if isinstance(data, dict) else None
+            if isinstance(endpoint, str) and endpoint:
+                PushSubscription.objects.filter(user=request.user, endpoint_hash=hashlib.sha256(endpoint.encode()).hexdigest()).delete()
+        except (ValueError, UnicodeDecodeError):
+            pass
     logout(request)
     from django.http import HttpResponse
     return HttpResponse(status=204)

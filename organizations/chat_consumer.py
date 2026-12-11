@@ -77,7 +77,26 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({'type': 'chat.message', 'message': event['payload']})
 
     async def chat_notification(self, event):
+        if not await self.session_active(event.get('organization_id')):
+            await self.close(code=4401)
+            return
         await self.send_json(event['payload'])
+
+    @database_sync_to_async
+    def session_active(self, organization_id=None):
+        from .models import User
+        from django.contrib.sessions.models import Session
+        from django.utils import timezone
+        session = self.scope.get('session')
+        if session is not None and not Session.objects.filter(session_key=session.session_key, expire_date__gt=timezone.now()).exists():
+            return False
+        user = User.objects.filter(pk=self.scope['user'].pk, is_active=True).select_related('branch__organization').first()
+        if not user: return False
+        try:
+            scope = Scope(user)
+            return organization_id is None or scope.organization.pk == organization_id
+        except PermissionDenied:
+            return False
 
     @database_sync_to_async
     def has_organization(self, user):
