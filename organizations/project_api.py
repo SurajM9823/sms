@@ -3,11 +3,12 @@ from django import forms
 from django.db.models import Q
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
+from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from decimal import Decimal, InvalidOperation
 import csv, io, zipfile, xml.etree.ElementTree as ET
 from .models import Project, ProjectType, ProjectStage, Customer, Inquiry, ProjectContact, ProjectActivity, ProjectStageChange
-from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, InvalidRequest
+from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, InvalidRequest, dates
 from .workspace_exports import export_response
 
 DEFAULT_TYPES = ['Residential', 'Commercial', 'Renovation', 'Other']
@@ -46,6 +47,7 @@ class ProjectForm(forms.ModelForm):
         self.fields['assigned_employee'].queryset = scope.employees.filter(user__is_active=True)
     def clean(self):
         values = super().clean()
+        values['interested_materials'] = values.get('interested_materials') or []
         if values.get('inquiry') and values.get('customer') and values['inquiry'].customer_id != values['customer'].pk:
             self.add_error('inquiry', 'Choose an inquiry belonging to this customer.')
         branch, employee = values.get('branch'), values.get('assigned_employee')
@@ -53,6 +55,8 @@ class ProjectForm(forms.ModelForm):
             self.add_error('assigned_employee', 'Choose an employee in the selected branch.')
         if values.get('expected_quantity') is not None and not values.get('quantity_unit'):
             self.add_error('quantity_unit', 'Add a unit when entering expected quantity.')
+        for field in ('estimated_value', 'expected_quantity'):
+            if values.get(field) is not None and values[field] < 0: self.add_error(field, 'Use a non-negative value.')
         return values
 
 def serialize(p):
@@ -63,19 +67,28 @@ def serialize(p):
     except Exception: activities = []
     try: history = [{'id': x.pk, 'from_stage': x.from_stage, 'to_stage': x.to_stage, 'reason': x.reason, 'changed_at': x.changed_at.isoformat()} for x in p.stage_changes.all()]
     except Exception: history = []
-    return {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
+    return {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
 
 def rows(scope):
-    return Project.objects.filter(organization=scope.organization).select_related('customer','branch','project_type','stage','assigned_employee__user')
+    return Project.objects.filter(organization=scope.organization, branch__in=scope.branches).select_related('customer','branch','project_type','stage','assigned_employee__user')
 
+def filtered_projects(request):
+    queryset = filtered_branch(request, rows(request.scope), 'branch_id')
+    queryset = dates(request, queryset, 'created_at__date')
+    for parameter, field in [('status', 'status'), ('type', 'project_type__name'), ('customer', 'customer_id'), ('stage', 'stage__name'), ('assigned_employee', 'assigned_employee_id')]:
+        if request.GET.get(parameter):
+            value = integer(request.GET[parameter], parameter) if parameter in ('customer', 'assigned_employee') else request.GET[parameter]
+            queryset = queryset.filter(**{field: value})
+    if request.GET.get('search'):
+        q = request.GET['search'].strip()
+        queryset = queryset.filter(Q(name__icontains=q) | Q(customer__name__icontains=q) | Q(customer__mobile__icontains=q))
+    return queryset
+
+@endpoint(['GET'])
 def export_projects(request):
-    scope=request.scope; queryset=rows(scope); queryset=filtered_branch(request, queryset, 'branch_id')
-    require_project_manager(scope)
-    if request.GET.get('from'): queryset=queryset.filter(created_at__date__gte=request.GET['from'])
-    if request.GET.get('to'): queryset=queryset.filter(created_at__date__lte=request.GET['to'])
-    if request.GET.get('status'): queryset=queryset.filter(status=request.GET['status'])
-    if request.GET.get('type'): queryset=queryset.filter(project_type__name=request.GET['type'])
-    if request.GET.get('format') not in ('csv','xlsx','print'): return JsonResponse({'error':'Choose csv, xlsx or print.'}, status=400)
+    require_project_manager(request.scope)
+    queryset = filtered_projects(request)
+    if request.GET.get('format') not in ('csv','xlsx','print'): raise InvalidRequest('Choose csv, xlsx or print.')
     data=((p.name,p.customer.name,p.customer.mobile,p.project_type.name if p.project_type else '',p.stage.name if p.stage else '',p.status,p.site_address,p.expected_quantity,p.quantity_unit,p.estimated_value,p.currency,p.expected_completion,p.notes) for p in queryset)
     return export_response(request,'Projects',['Project name','Customer','Mobile','Project type','Phase','Status','Site address','Expected quantity','Quantity unit','Estimated value','Currency','Expected completion','Notes'],data)
 
@@ -92,7 +105,13 @@ def _upload_rows(upload):
         for row in root.findall('.//m:row',ns):
             vals=[]
             for cell in row.findall('m:c',ns):
+                column = ''.join(ch for ch in cell.get('r','') if ch.isalpha())
+                offset = 0
+                for ch in column: offset = offset * 26 + ord(ch.upper()) - 64
+                if offset:
+                    while len(vals) < offset - 1: vals.append('')
                 value=cell.find('m:v',ns); text='' if value is None else value.text or ''
+                if cell.get('t') == 'inlineStr': text = ''.join(cell.find('m:is',ns).itertext()) if cell.find('m:is',ns) is not None else ''
                 if cell.get('t')=='s' and text.isdigit(): text=shared[int(text)]
                 vals.append(text)
             rows.append(vals)
@@ -101,16 +120,20 @@ def _upload_rows(upload):
         return [dict(zip(headers, row+['']*len(headers))) for row in rows[1:] if any(str(x).strip() for x in row)]
 
 @endpoint(['POST'])
+@transaction.atomic
 def import_projects(request):
     scope=request.scope; require_project_manager(scope); upload=request.FILES.get('file')
     if not upload: raise InvalidRequest('Choose a CSV or Excel file.')
-    records=_upload_rows(upload); required={'Project name','Customer mobile'}
+    seed(scope)
+    try: records=_upload_rows(upload)
+    except (ValueError, UnicodeError, zipfile.BadZipFile, KeyError, IndexError, csv.Error, ET.ParseError): raise InvalidRequest('The uploaded file is invalid or unreadable.')
+    required={'Project name','Customer mobile'}
     if not records: raise InvalidRequest('The file has no project rows.')
     missing=required-set(records[0]);
     if missing: raise InvalidRequest('Missing required columns: '+', '.join(sorted(missing)))
     branch=scope.branches.filter(status='Active').first()
     if not branch: raise InvalidRequest('No active branch is available.')
-    errors=[]; prepared=[]
+    errors=[]; prepared=[]; seen=set()
     for index,data in enumerate(records,2):
         name=str(data.get('Project name','')).strip(); mobile=''.join(ch for ch in str(data.get('Customer mobile','')) if ch.isdigit())
         customer=Customer.objects.filter(organization=scope.organization,mobile=mobile).first()
@@ -123,26 +146,35 @@ def import_projects(request):
         if stage_name and not stage: errors.append(f'Row {index}: Phase "{stage_name}" was not found.')
         try: value=Decimal(str(data.get('Estimated value','')).strip()) if str(data.get('Estimated value','')).strip() else None
         except InvalidOperation: errors.append(f'Row {index}: Estimated value must be numeric.'); value=None
-        completion=parse_date(str(data.get('Expected completion','')).strip()) if str(data.get('Expected completion','')).strip() else None
+        try: completion=parse_date(str(data.get('Expected completion','')).strip()) if str(data.get('Expected completion','')).strip() else None
+        except ValueError: completion=None
         if data.get('Expected completion') and not completion: errors.append(f'Row {index}: Expected completion must be YYYY-MM-DD.')
         if customer and Project.objects.filter(organization=scope.organization, customer=customer, name__iexact=name).exists(): errors.append(f'Row {index}: This project already exists for the customer.')
-        prepared.append((name,customer,value,completion,data,ptype,stage))
+        key=(customer.pk if customer else None, name.casefold())
+        if key in seen: errors.append(f'Row {index}: Duplicate project in this file.')
+        seen.add(key)
+        if value is not None and (not value.is_finite() or value < 0 or value >= Decimal('1000000000000') or value.as_tuple().exponent < -2): errors.append(f'Row {index}: Estimated value must be a non-negative amount with at most two decimal places.')
+        if (str(data.get('Status','')).strip() or 'Planned') not in dict(Project.STATUS): errors.append(f'Row {index}: Invalid status.')
+        payload = {'name': name, 'customer': customer.pk if customer else '', 'branch': branch.pk, 'project_type': ptype.pk if ptype else '', 'stage': stage.pk if stage else '', 'site_address': str(data.get('Site address','')).strip(), 'expected_quantity': str(data.get('Expected quantity','')).strip(), 'quantity_unit': str(data.get('Quantity unit','')).strip(), 'estimated_value': str(data.get('Estimated value','')).strip(), 'currency': str(data.get('Currency','')).strip() or 'NPR', 'expected_completion': str(data.get('Expected completion','')).strip(), 'status': str(data.get('Status','')).strip() or 'Planned', 'notes': str(data.get('Notes','')).strip(), 'interested_materials': []}
+        form = ProjectForm(payload, scope=scope)
+        if not form.is_valid():
+            for field, messages in form.errors.items(): errors.append(f'Row {index}: {field}: {" ".join(messages)}')
+        prepared.append(form)
     if errors: return JsonResponse({'error':'Import validation failed. No projects were created.','row_errors':errors},status=400)
     created=[]
-    for name,customer,value,completion,data,ptype,stage in prepared:
-        created.append(Project.objects.create(organization=scope.organization,customer=customer,branch=branch,name=name,project_type=ptype,stage=stage,site_address=str(data.get('Site address','')).strip(),estimated_value=value,currency=str(data.get('Currency','NPR')).strip() or 'NPR',expected_completion=completion,notes=str(data.get('Notes','')).strip(),status=str(data.get('Status','Planned')).strip() or 'Planned',created_by=request.user))
+    for form in prepared:
+        project = form.save(commit=False)
+        project.organization = scope.organization
+        project.created_by = request.user
+        project.save()
+        created.append(project)
     return JsonResponse({'created':len(created),'ids':[x.pk for x in created]},status=201)
 
 @endpoint(['GET','POST'])
 def projects(request):
     scope = request.scope; seed(scope)
     if request.method == 'GET':
-        queryset = filtered_branch(request, rows(scope), 'branch_id')
-        if request.GET.get('customer'): queryset = queryset.filter(customer_id=integer(request.GET['customer'], 'customer'))
-        if request.GET.get('status'): queryset = queryset.filter(status=request.GET['status'])
-        if request.GET.get('search'):
-            q = request.GET['search'].strip(); queryset = queryset.filter(Q(name__icontains=q) | Q(customer__name__icontains=q) | Q(customer__mobile__icontains=q))
-        return paginate(request, queryset, serialize)
+        return paginate(request, filtered_projects(request), serialize)
     data = body(request)
     form = valid(ProjectForm(data, scope=scope))
     row = form.save(commit=False); row.organization = scope.organization; row.created_by = request.user
@@ -161,41 +193,55 @@ def projects(request):
 
 @endpoint(['GET','PATCH'])
 def detail(request, pk):
-    row = rows(request.scope).get(pk=pk)
+    row = get_object_or_404(rows(request.scope), pk=pk)
     if request.method == 'PATCH':
         require_project_manager(request.scope)
         data = body(request)
-        allowed=['name','site_address','notes','status','expected_completion','estimated_value','quantity_unit']
-        for key in allowed:
-            if key in data: setattr(row,key,data[key])
-        row.save();
+        initial = {key: getattr(row, key + '_id') if key in ('customer','inquiry','branch','project_type','stage','assigned_employee') else getattr(row, key) for key in ProjectForm.Meta.fields}
+        initial.update(data)
+        old_stage = row.stage.name if row.stage else ''
+        old_status, old_employee = row.status, row.assigned_employee_id
+        old_employee_name = str(row.assigned_employee) if row.assigned_employee else 'Unassigned'
+        form = valid(ProjectForm(initial, instance=row, scope=request.scope))
+        with transaction.atomic():
+            row = form.save()
+            new_stage = row.stage.name if row.stage else ''
+            if old_stage != new_stage:
+                ProjectStageChange.objects.create(project=row, from_stage=old_stage, to_stage=new_stage, reason=str(data.get('reason','')).strip(), changed_by=request.user)
+            if old_status != row.status or old_employee != row.assigned_employee_id:
+                from django.utils import timezone
+                ProjectActivity.objects.create(project=row, activity_type='Project updated', notes=f'Status: {old_status} -> {row.status}. Employee: {old_employee_name} -> {str(row.assigned_employee) if row.assigned_employee else "Unassigned"}.', occurred_at=timezone.now(), recorded_by=request.user)
     return JsonResponse(serialize(rows(request.scope).get(pk=row.pk)))
 
 @endpoint(['POST'])
 def contact(request, pk):
-    require_project_manager(request.scope); project = rows(request.scope).get(pk=pk); data = body(request)
+    require_project_manager(request.scope); project = get_object_or_404(rows(request.scope), pk=pk); data = body(request)
     required = ['role', 'name']
     if any(not str(data.get(k, '')).strip() for k in required): raise InvalidRequest('Contact role and name are required.')
     if data.get('role') not in dict(ProjectContact.ROLE_CHOICES): raise InvalidRequest('Choose a valid contact role.')
-    ProjectContact.objects.create(project=project, **{k: str(data.get(k, '')).strip() for k in ['role','name','organization_name','mobile','email','address','notes']})
+    record = ProjectContact(project=project, **{k: str(data.get(k, '')).strip() for k in ['role','name','organization_name','mobile','email','address','notes']})
+    record.full_clean(); record.save()
     return JsonResponse(serialize(rows(request.scope).get(pk=pk)), status=201)
 
 @endpoint(['POST'])
 def activity(request, pk):
-    require_project_manager(request.scope); project = rows(request.scope).get(pk=pk); data = body(request)
+    require_project_manager(request.scope); project = get_object_or_404(rows(request.scope), pk=pk); data = body(request)
     if not str(data.get('activity_type','')).strip() or not str(data.get('notes','')).strip(): raise InvalidRequest('Activity type and notes are required.')
     from django.utils import timezone
-    ProjectActivity.objects.create(project=project, activity_type=str(data['activity_type']).strip(), notes=str(data['notes']).strip(), occurred_at=timezone.now(), recorded_by=request.user)
+    record = ProjectActivity(project=project, activity_type=str(data['activity_type']).strip(), notes=str(data['notes']).strip(), occurred_at=timezone.now(), recorded_by=request.user)
+    record.full_clean(); record.save()
     return JsonResponse(serialize(rows(request.scope).get(pk=pk)), status=201)
 
 @endpoint(['POST'])
+@transaction.atomic
 def change_stage(request, pk):
-    require_project_manager(request.scope); project = rows(request.scope).get(pk=pk); data = body(request); name = str(data.get('stage','')).strip()
+    require_project_manager(request.scope); project = get_object_or_404(rows(request.scope), pk=pk); data = body(request); name = str(data.get('stage','')).strip()
     stage = ProjectStage.objects.filter(organization=request.scope.organization, active=True, name=name).first()
     if not stage and name:
         stage = ProjectStage.objects.create(organization=request.scope.organization, name=name, position=ProjectStage.objects.filter(organization=request.scope.organization).count())
     if not stage: raise InvalidRequest('Enter a phase or choose an existing phase.')
     old = project.stage.name if project.stage else ''
+    if old == name: return JsonResponse(serialize(project))
     project.stage = stage; project.save(update_fields=['stage','updated_at'])
     ProjectStageChange.objects.create(project=project, from_stage=old, to_stage=name, reason=str(data.get('reason','')).strip(), changed_by=request.user)
     return JsonResponse(serialize(rows(request.scope).get(pk=pk)))
