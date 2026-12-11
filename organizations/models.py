@@ -424,12 +424,18 @@ class WorkItem(models.Model):
     work_type = models.CharField(max_length=20, choices=TYPES)
     priority = models.CharField(max_length=6, choices=[(v, v) for v in ['High', 'Medium', 'Low']], default='Medium')
     assigned_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name='work_items')
+    assigned_employees = models.ManyToManyField(Employee, blank=True, related_name='participating_work')
+    categories = models.ManyToManyField(ProductCategory, blank=True, related_name='work_items')
     created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
     due_at = models.DateTimeField(db_index=True)
     location = models.CharField(max_length=500, blank=True)
     instructions = models.TextField(max_length=4000, blank=True)
     status = models.CharField(max_length=12, choices=STATUSES, default='Assigned')
     outcome = models.TextField(max_length=4000, blank=True)
+    met_contacts = models.JSONField(default=list, blank=True)
+    discussed = models.TextField(max_length=4000, blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
     next_action = models.CharField(max_length=500, blank=True)
     next_date = models.DateField(null=True, blank=True)
     occurred_at = models.DateTimeField(null=True, blank=True)
@@ -467,8 +473,13 @@ class WorkAttachment(models.Model):
     work = models.ForeignKey(WorkItem, on_delete=models.PROTECT, related_name='attachments')
     file = models.FileField(upload_to=work_attachment_path)
     original_name = models.CharField(max_length=200)
+    caption = models.CharField(max_length=500, blank=True)
+    sha256 = models.CharField(max_length=64, blank=True)
     uploaded_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['work', 'sha256'], condition=models.Q(sha256__gt=''), name='unique_work_attachment_content')]
 
 
 class SmsRule(models.Model):

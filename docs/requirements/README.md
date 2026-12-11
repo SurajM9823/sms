@@ -17,6 +17,7 @@ The product follows customers from first contact through inquiries, follow-ups, 
 | [Change 6 deployment check](DEPLOYMENT_CHECK_06.md) | Deploy and verify customer/inquiry sales, persistent purchase history and sale-backed conversion |
 | [Change 7 deployment check](DEPLOYMENT_CHECK_07.md) | Deploy and verify later customer interactions and searchable activity history |
 | [Change 8 deployment check](DEPLOYMENT_CHECK_08.md) | Deploy and verify live CRM counts, conversion definitions and outstanding work |
+| [Change 12 deployment check](DEPLOYMENT_CHECK_12.md) | Complete bulk audiences, queue controls, provider batching and supervised scheduling |
 | [Change 11 deployment check](DEPLOYMENT_CHECK_11.md) | Multiple inquiry/sale employees and a shared custom product/category catalog |
 | [Change 10 deployment check](DEPLOYMENT_CHECK_10.md) | Work/site visits, project-issue reassignment, protected attachments and persistent SMS events/scheduling |
 | [Change 9 deployment check](DEPLOYMENT_CHECK_09.md) | Deploy and verify the first Project Bank/project workflow slice |

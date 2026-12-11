@@ -5,13 +5,15 @@ from django.http import JsonResponse
 from .models import SmsGateway, SmsTestAttempt
 from .workspace_api import endpoint, body, InvalidRequest, paginate
 from . import sparrow
+from .sms_rendering import saved_identity, render_message
 
 
-def gateway_data(gateway, owner):
+def gateway_data(gateway, owner, organization=None, branch=None):
+    organization_name, branch_name = saved_identity(organization.pk, branch.pk if branch and branch.organization_id == organization.pk else None) if organization else ('', '')
     return {'provider': 'sparrow', 'provider_name': 'Sparrow SMS', 'api_endpoint': sparrow.SEND_URL,
             'sender_id': gateway.sender_id if gateway else '', 'enabled': gateway.enabled if gateway else False,
             'has_token': bool(gateway and gateway.encrypted_token), 'can_manage': owner,
-            'updated_at': gateway.updated_at if gateway else None}
+            'updated_at': gateway.updated_at if gateway else None, 'organization_name': organization_name, 'branch_name': branch_name}
 
 
 def credentials(gateway):
@@ -28,7 +30,7 @@ def settings(request):
     scope = request.scope
     gateway = SmsGateway.objects.filter(organization=scope.organization).first()
     if request.method == 'GET':
-        return JsonResponse(gateway_data(gateway, scope.owner))
+        return JsonResponse(gateway_data(gateway, scope.owner, scope.organization, request.user.branch))
     scope.require_owner()
     data = body(request)
     if set(data) - {'sender_id', 'token', 'clear_token', 'enabled'}:
@@ -61,7 +63,7 @@ def settings(request):
         gateway.sender_id, gateway.enabled, gateway.updated_by = sender.strip(), enabled, request.user
         gateway.full_clean()
         gateway.save()
-    return JsonResponse(gateway_data(gateway, True))
+    return JsonResponse(gateway_data(gateway, True, scope.organization, request.user.branch))
 
 
 @endpoint(['POST'])
@@ -105,13 +107,18 @@ def test_send(request):
     if not isinstance(text, str) or not text.strip() or len(text) > 1000:
         raise InvalidRequest('Enter a test message of 1-1000 characters.')
     text = text.strip()
+    original_text = text
+    branch = request.user.branch
+    organization_name, branch_name = saved_identity(scope.organization.pk,
+        branch.pk if branch and branch.organization_id == scope.organization.pk else None)
+    text = render_message(text, organization_name, branch_name, {'mobile': mobile})
     try:
         request_id = UUID(str(data.get('request_id', '')))
     except ValueError:
         raise InvalidRequest('A unique request_id is required for the test send.')
     previous = SmsTestAttempt.objects.filter(organization=scope.organization, request_id=request_id).first()
     if previous:
-        if previous.recipient != mobile or previous.message != text:
+        if previous.recipient != mobile or previous.message not in (text, original_text):
             return JsonResponse({'error': 'This request ID was already used for another test.'}, status=409)
         return JsonResponse(attempt_data(previous), status=202 if previous.status == 'Sending' else 200)
     gateway = SmsGateway.objects.filter(organization=scope.organization).first()
@@ -123,9 +130,13 @@ def test_send(request):
         attempt, created = SmsTestAttempt.objects.get_or_create(organization=scope.organization, request_id=request_id,
             defaults={'requested_by': request.user, 'recipient': mobile, 'message': text, 'sender_id': gateway.sender_id})
     if not created:
-        if attempt.recipient != mobile or attempt.message != text:
+        if attempt.recipient != mobile or attempt.message not in (text, original_text):
             return JsonResponse({'error': 'This request ID was already used for another test.'}, status=409)
         return JsonResponse(attempt_data(attempt), status=202 if attempt.status == 'Sending' else 200)
+    if not SmsGateway.objects.filter(pk=gateway.pk, enabled=True, encrypted_token=gateway.encrypted_token, sender_id=gateway.sender_id).exists():
+        attempt.status, attempt.detail = 'Failed', 'Live SMS was disabled or gateway settings changed before sending.'
+        attempt.save(update_fields=['status', 'detail'])
+        return JsonResponse(attempt_data(attempt))
     try:
         attempt.sms_count = sparrow.send(token, gateway.sender_id, mobile, text)
         attempt.status, attempt.detail = 'Queued', 'Sparrow accepted the message for delivery. Handset delivery is not confirmed.'

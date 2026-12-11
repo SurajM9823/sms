@@ -65,7 +65,7 @@ def policy(request):
 
 
 def message_data(row):
-    return {key: getattr(row, key) for key in ['id', 'campaign_id', 'trigger', 'recipient', 'recipient_name', 'message', 'scheduled_at', 'status', 'detail', 'sender_id', 'sms_count', 'created_at', 'processed_at', 'attempts', 'retryable']}
+    return {'branch': row.branch.name if row.branch else '', **{key: getattr(row, key) for key in ['id', 'campaign_id', 'trigger', 'recipient', 'recipient_name', 'message', 'scheduled_at', 'status', 'detail', 'sender_id', 'sms_count', 'created_at', 'processed_at', 'attempts', 'retryable']}}
 
 
 @endpoint(['GET', 'POST'])
@@ -73,7 +73,7 @@ def messages(request):
     scope = request.scope
     scope.require_owner()
     if request.method == 'GET':
-        result = dates(request, filtered_branch(request, SmsMessage.objects.filter(organization=scope.organization), 'branch_id'), 'created_at__date')
+        result = dates(request, filtered_branch(request, SmsMessage.objects.filter(organization=scope.organization).select_related('branch'), 'branch_id'), 'created_at__date')
         for key in ('status', 'trigger'):
             if request.GET.get(key) and request.GET[key] != 'all': result = result.filter(**{key: request.GET[key]})
         if request.GET.get('campaign'):

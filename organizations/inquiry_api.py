@@ -96,7 +96,7 @@ def result(row, scope, status=200):
 def inquiries(request):
     scope = request.scope
     if request.method == 'GET':
-        rows = filtered_branch(request, inquiries_for(scope), 'branch_id')
+        rows = dates(request, filtered_branch(request, inquiries_for(scope), 'branch_id'), 'created_at__date')
         status = request.GET.get('status', 'all')
         if status != 'all':
             if status not in dict(Inquiry.STAGES):
@@ -113,6 +113,7 @@ def inquiries(request):
             employee_id = positive_id(request.GET['employee'])
             rows = rows.filter(Q(assigned_employees__pk=employee_id) | Q(assigned_employee_id=employee_id)).distinct()
         if request.GET.get('category'): rows = rows.filter(categories__pk=positive_id(request.GET['category'])).distinct()
+        if request.GET.get('source'): rows = rows.filter(source=request.GET['source'])
         return paginate(request, rows, lambda row: inquiry_data(row, scope))
     data = body(request)
     # Normalize JSON ordering for retry detection; IDs and payload must match.
@@ -198,7 +199,8 @@ class InteractionForm(forms.ModelForm):
 
 
 def activity_data(row):
-    return {'id': row.pk, 'inquiry_id': row.inquiry_id, 'activity_type': row.activity_type, 'notes': row.notes,
+    work = getattr(row, 'work_item', None)
+    return {'id': row.pk, 'work_id': work.pk if work else None, 'inquiry_id': row.inquiry_id, 'activity_type': row.activity_type, 'notes': row.notes,
             'branch': {'id': row.branch_id, 'name': row.branch.name}, 'occurred_at': row.occurred_at.isoformat(),
             'created_at': row.created_at.isoformat(), 'is_initial': row.is_initial,
             'recorded_by': row.recorded_by.get_full_name() or row.recorded_by.username if row.recorded_by else 'Former user'}
@@ -232,7 +234,7 @@ def activities(request, pk):
                 return JsonResponse(activity_data(previous))
             raise InvalidRequest('This interaction conflicts with a saved request. Refresh history and check before retrying.')
         return JsonResponse(activity_data(row), status=201)
-    rows = customer.activities.select_related('branch', 'recorded_by')
+    rows = customer.activities.select_related('branch', 'recorded_by', 'work_item')
     rows = dates(request, filtered_branch(request, rows, 'branch_id'), 'occurred_at__date')
     if request.GET.get('type') and request.GET['type'] != 'all':
         rows = rows.filter(activity_type=request.GET['type'])

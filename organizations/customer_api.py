@@ -8,7 +8,7 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from .models import Customer, CustomerType
-from .workspace_api import endpoint, body, valid, paginate, filtered_branch, InvalidRequest
+from .workspace_api import endpoint, body, valid, paginate, filtered_branch, dates, InvalidRequest
 
 DEFAULT_CUSTOMER_TYPES = ['Homeowner', 'Contractor', 'Architect', 'Interior Designer', 'Builder / Developer', 'Dealer / Retailer', 'Business']
 
@@ -111,7 +111,7 @@ def save(request, instance=None):
 def customers(request):
     if request.method == 'POST':
         return save(request)
-    rows = Customer.objects.filter(organization=request.scope.organization).select_related('branch')
+    rows = dates(request, Customer.objects.filter(organization=request.scope.organization).select_related('branch'), 'created_at__date')
     rows = filtered_branch(request, rows, 'branch_id')
     search = request.GET.get('search', '').strip()
     if search:
