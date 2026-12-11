@@ -83,6 +83,8 @@ def create_campaign(scope, user, data):
         return {'created': old.count(), 'ids': list(old.values_list('pk', flat=True)[:100])}, False
     text = forms.CharField(max_length=1000).clean(data.get('message'))
     validate_template(text)
+    if any(token in text for token in ('{amount}', '{reference}', '{reference_number}')):
+        raise InvalidRequest('Sale placeholders {amount}, {reference} and {reference_number} need a sale record. Use the sale-recorded automation for personalized values, or replace them with fixed text in a bulk campaign.')
     audience = data.get('audience', 'selected')
     branch = selected_branch(scope, data.get('branch'))
     scheduled_at = forms.DateTimeField(required=False).clean(data.get('scheduled_at')) or timezone.now()

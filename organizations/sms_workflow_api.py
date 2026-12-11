@@ -1,3 +1,4 @@
+import json
 from django import forms
 from django.db.models import Q, Count
 from django.http import JsonResponse
@@ -81,10 +82,15 @@ def messages(request):
         if request.GET.get('search'):
             q = request.GET['search']
             result = result.filter(Q(recipient__icontains=q) | Q(recipient_name__icontains=q) | Q(message__icontains=q))
+        result = result.order_by('-created_at', '-pk')
         if request.GET.get('format'):
             return export_response(request, 'SMS messages', ['Recipient', 'Name', 'Event', 'Message', 'Scheduled', 'Status', 'Detail', 'Processed'],
                 ((r.recipient, r.recipient_name, r.trigger, r.message, r.scheduled_at, r.status, r.detail, r.processed_at) for r in result))
-        return paginate(request, result, message_data)
+        summary = {row['status']: row['total'] for row in result.values('status').annotate(total=Count('pk'))}
+        response = paginate(request, result, message_data)
+        payload = json.loads(response.content)
+        payload['summary'] = summary
+        return JsonResponse(payload)
     result, created = create_campaign(scope, request.user, body(request))
     return JsonResponse(result, status=201 if created else 200)
 
