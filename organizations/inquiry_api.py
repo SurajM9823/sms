@@ -61,7 +61,9 @@ class RegistrationForm(forms.ModelForm):
 def inquiry_data(row, scope=None):
     from .follow_up_api import can_work
     employee = row.assigned_employee
+    projects = [{'id': project.pk, 'name': project.name, 'status': project.status} for project in row.projects.all()]
     return {'id': row.pk, 'customer_id': row.customer_id, 'customer_name': row.customer.name, 'customer_mobile': row.customer.mobile,
+            'customer_site_address': row.customer.delivery_address or row.customer.address,
             'branch': {'id': row.branch_id, 'name': row.branch.name},
             'registered_by': row.registered_by.get_full_name() or row.registered_by.username if row.registered_by else 'Former user',
             'assigned_employee': {'id': employee.pk, 'name': employee.user.get_full_name() or employee.user.username} if employee else None,
@@ -73,6 +75,9 @@ def inquiry_data(row, scope=None):
             'status': row.status, 'created_at': row.created_at.isoformat(), 'version': row.version,
             'loss_reason': row.loss_reason, 'pending_follow_up_count': row.pending_follow_up_count,
             'sales_count': row.sales_count, 'sales_total': format(row.sales_total, '.2f'),
+            'projects': projects,
+            'can_convert_project': bool(scope and can_work(scope, row) and row.status != 'Lost' and
+                                        row.customer.status == 'Active' and row.branch.status == 'Active' and not projects),
             'can_record_sale': bool(scope and row.customer.status == 'Active' and scope.can_record_sale),
             'can_update_stage': bool(scope and can_work(scope, row) and row.branch.status == 'Active' and row.status != 'Won'),
             'can_schedule': bool(scope and can_work(scope, row) and row.status != 'Lost' and row.customer.status == 'Active' and row.branch.status == 'Active')}
@@ -82,7 +87,7 @@ def inquiries_for(scope):
     if not hasattr(scope, 'can_record_sale'):
         scope.can_record_sale = scope.branches.filter(status='Active').exists()
     totals = Sale.objects.filter(inquiry_id=OuterRef('pk')).values('inquiry_id').annotate(total=Sum('amount'), count=Count('pk'))
-    return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').prefetch_related('assigned_employees__user', 'categories').annotate(
+    return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').prefetch_related('assigned_employees__user', 'categories', 'projects').annotate(
         pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending'), distinct=True),
         sales_total=Coalesce(Subquery(totals.values('total')[:1]), Value(Decimal('0.00')), output_field=DecimalField(max_digits=14, decimal_places=2)),
         sales_count=Coalesce(Subquery(totals.values('count')[:1]), Value(0), output_field=IntegerField())).order_by('-created_at', '-pk')

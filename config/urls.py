@@ -25,6 +25,7 @@ backend_patterns = [
     path('workspace/sales/', sales_api.sales),
     path('workspace/sales/<int:pk>/', sales_api.detail),
     path('workspace/projects/', project_api.projects),
+    path('workspace/inquiries/<int:pk>/convert-project/', project_api.convert_inquiry),
     path('workspace/projects/<int:pk>/', project_api.detail),
     path('workspace/projects/<int:pk>/contacts/', project_api.contact),
     path('workspace/projects/<int:pk>/activities/', project_api.activity),

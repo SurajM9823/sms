@@ -7,7 +7,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from decimal import Decimal, InvalidOperation
 import csv, io, zipfile, xml.etree.ElementTree as ET
-from .models import Project, ProjectType, ProjectStage, Customer, Inquiry, ProjectContact, ProjectActivity, ProjectStageChange
+from .models import Project, ProjectType, ProjectStage, Customer, Inquiry, ProjectContact, ProjectActivity, ProjectStageChange, CustomerActivity
 from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, InvalidRequest, dates
 from .workspace_exports import export_response
 
@@ -67,10 +67,10 @@ def serialize(p):
     except Exception: activities = []
     try: history = [{'id': x.pk, 'from_stage': x.from_stage, 'to_stage': x.to_stage, 'reason': x.reason, 'changed_at': x.changed_at.isoformat()} for x in p.stage_changes.all()]
     except Exception: history = []
-    return {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
+    return {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
 
 def rows(scope):
-    return Project.objects.filter(organization=scope.organization, branch__in=scope.branches).select_related('customer','branch','project_type','stage','assigned_employee__user')
+    return Project.objects.filter(organization=scope.organization, branch__in=scope.branches).select_related('customer','inquiry','branch','project_type','stage','assigned_employee__user')
 
 def filtered_projects(request):
     queryset = filtered_branch(request, rows(request.scope), 'branch_id')
@@ -190,6 +190,59 @@ def projects(request):
         detail = str(error).split('\n')[0][:240]
         raise InvalidRequest('This project could not be saved.', {'project': [f'Database constraint: {detail}']})
     return JsonResponse(serialize(rows(scope).get(pk=row.pk)), status=201)
+
+
+@endpoint(['POST'])
+@transaction.atomic
+def convert_inquiry(request, pk):
+    scope = request.scope
+    inquiry = get_object_or_404(
+        Inquiry.objects.select_for_update().select_related('customer', 'branch').filter(
+            customer__organization=scope.organization, branch__in=scope.branches
+        ),
+        pk=pk,
+    )
+    from .follow_up_api import require_work
+    require_work(scope, inquiry)
+
+    existing = Project.objects.filter(organization=scope.organization, inquiry=inquiry).first()
+    if existing:
+        return JsonResponse({'created': False, 'project': serialize(existing)})
+    if inquiry.status == 'Lost':
+        raise InvalidRequest('A lost inquiry cannot be converted into a project.')
+    if inquiry.customer.status != 'Active':
+        raise InvalidRequest('Activate the customer before converting this inquiry.')
+
+    topic = inquiry.interested_in.strip() or inquiry.requirements.strip()
+    name = f'{inquiry.customer.name} - {topic}'[:200] if topic else f'{inquiry.customer.name} - Inquiry #{inquiry.pk}'
+    materials = list(inquiry.categories.values_list('name', flat=True))
+    if not materials:
+        materials = [value.strip() for value in inquiry.interested_in.split(',') if value.strip()]
+    planning_stage, _ = ProjectStage.objects.get_or_create(
+        organization=scope.organization, name='Planning', defaults={'position': 0},
+    )
+    project = Project.objects.create(
+        organization=scope.organization,
+        customer=inquiry.customer,
+        inquiry=inquiry,
+        branch=inquiry.branch,
+        name=name,
+        stage=planning_stage,
+        site_address=inquiry.customer.delivery_address or inquiry.customer.address,
+        interested_materials=materials,
+        estimated_value=inquiry.estimated_value,
+        assigned_employee=inquiry.assigned_employee,
+        notes=f'Created from inquiry #{inquiry.pk}: {inquiry.requirements}'[:4000],
+        created_by=request.user,
+    )
+    from django.utils import timezone
+    CustomerActivity.objects.create(
+        customer=inquiry.customer, inquiry=inquiry, branch=inquiry.branch, recorded_by=request.user,
+        is_initial=False, activity_type='Inquiry converted', occurred_at=timezone.now(),
+        notes=f'Created project #{project.pk}: {project.name}',
+    )
+    return JsonResponse({'created': True, 'project': serialize(project)}, status=201)
+
 
 @endpoint(['GET','PATCH'])
 def detail(request, pk):
