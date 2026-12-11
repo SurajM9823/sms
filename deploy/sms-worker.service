@@ -1,0 +1,19 @@
+[Unit]
+Description=SMS scheduled messages and workflow reminders
+After=network.target
+
+[Service]
+Type=oneshot
+User=sms
+Group=sms
+WorkingDirectory=/srv/sms/sms_back
+Environment=DJANGO_DEBUG=0
+Environment=DJANGO_ENV_FILE=/etc/sms/sms.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/sms/sms_back/.venv/bin/python manage.py process_sms --limit 100
+TimeoutStartSec=1800
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full

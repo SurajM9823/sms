@@ -35,3 +35,11 @@ Production uses `https://sms.startupghar.com/api/` for the Django dashboard, wit
 
 See [Showroom CRM project requirements](docs/requirements/README.md) for the module specification, open business decisions, current implementation gaps and the proposed order of development. This is the planning baseline for extending the existing system one workflow at a time.
 
+
+### Projects workflow (local implementation, 11 December 2026)
+
+Projects now includes a full detail view, edit/save/cancel, phase history, status and employee assignment, role contacts and activity/outcome notes. The list and Project Reports share branch/status/type/phase/employee/creation-date/search filters with CSV/Excel exports. Imports validate every row before creating projects and display row errors. See [Project deployment checks](docs/requirements/DEPLOYMENT_CHECK_09.md) for validation and remaining scope. Deploy both backend and frontend; this update needs no new migration beyond existing project migrations.
+
+### Work/site visits and SMS automation (11 December 2026)
+
+[Change 10](docs/requirements/DEPLOYMENT_CHECK_10.md) adds linked tasks/site visits, project-issue reassignment, independent review, history, protected attachments, site-visit exports and persistent SMS rules/templates/schedules/history. Apply migrations through 0018 and deploy both applications. Install `deploy/sms-worker.service`/`.timer` to process scheduled messages without an open browser; new event rules default to disabled. Configure private `SMS_MEDIA_ROOT` storage and back it up separately from the database. No live SMS is sent by migrations or tests.

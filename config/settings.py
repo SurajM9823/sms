@@ -136,6 +136,9 @@ USE_TZ = True
 # Keep Django static assets under the backend prefix served by Nginx.
 STATIC_URL = '/api/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+MEDIA_ROOT = Path(os.getenv('SMS_MEDIA_ROOT', str(BASE_DIR / '.runtime' / 'private-attachments')))
+if not MEDIA_ROOT.is_absolute():
+    raise ImproperlyConfigured('SMS_MEDIA_ROOT must be an absolute filesystem path.')
 STORAGES = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
     'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage' if DEBUG

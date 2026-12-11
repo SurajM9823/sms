@@ -393,3 +393,112 @@ class SmsTestAttempt(models.Model):
     class Meta:
         ordering = ['-created_at', '-pk']
         constraints = [models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_org_sms_test_request')]
+
+
+class WorkItem(models.Model):
+    TYPES = [(v, v) for v in ['Site visit', 'Measurement', 'Meeting', 'Quotation', 'Project issue', 'Other']]
+    STATUSES = [(v, v) for v in ['Assigned', 'In Progress', 'Submitted', 'Approved', 'Returned', 'Cancelled']]
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT)
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    inquiry = models.ForeignKey(Inquiry, null=True, blank=True, on_delete=models.PROTECT)
+    project = models.ForeignKey(Project, null=True, blank=True, on_delete=models.PROTECT, related_name='work_items')
+    title = models.CharField(max_length=200)
+    work_type = models.CharField(max_length=20, choices=TYPES)
+    priority = models.CharField(max_length=6, choices=[(v, v) for v in ['High', 'Medium', 'Low']], default='Medium')
+    assigned_employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name='work_items')
+    created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    due_at = models.DateTimeField(db_index=True)
+    location = models.CharField(max_length=500, blank=True)
+    instructions = models.TextField(max_length=4000, blank=True)
+    status = models.CharField(max_length=12, choices=STATUSES, default='Assigned')
+    outcome = models.TextField(max_length=4000, blank=True)
+    next_action = models.CharField(max_length=500, blank=True)
+    next_date = models.DateField(null=True, blank=True)
+    occurred_at = models.DateTimeField(null=True, blank=True)
+    activity = models.OneToOneField(CustomerActivity, null=True, blank=True, on_delete=models.PROTECT, related_name='work_item')
+    version = models.PositiveIntegerField(default=0)
+    request_id = models.UUIDField()
+    request_fingerprint = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['due_at', 'pk']
+        constraints = [models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_work_request')]
+
+
+class WorkEvent(models.Model):
+    work = models.ForeignKey(WorkItem, on_delete=models.PROTECT, related_name='events')
+    action = models.CharField(max_length=20)
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    notes = models.TextField(max_length=4000)
+    snapshot = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'pk']
+
+
+def work_attachment_path(instance, filename):
+    import uuid
+    from pathlib import Path
+    return f'work/{instance.work_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class WorkAttachment(models.Model):
+    work = models.ForeignKey(WorkItem, on_delete=models.PROTECT, related_name='attachments')
+    file = models.FileField(upload_to=work_attachment_path)
+    original_name = models.CharField(max_length=200)
+    uploaded_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class SmsRule(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    trigger = models.CharField(max_length=40)
+    enabled = models.BooleanField(default=False)
+    template = models.TextField(max_length=1000)
+    delay_minutes = models.PositiveIntegerField(default=0)
+    lead_minutes = models.PositiveIntegerField(default=60)
+    send_hour = models.PositiveSmallIntegerField(default=9)
+    updated_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['trigger']
+        constraints = [models.UniqueConstraint(fields=['organization', 'trigger'], name='unique_sms_rule')]
+
+
+class SmsPolicy(models.Model):
+    organization = models.OneToOneField(Organization, on_delete=models.CASCADE)
+    quiet_hours_enabled = models.BooleanField(default=True)
+    quiet_start_hour = models.PositiveSmallIntegerField(default=20)
+    quiet_end_hour = models.PositiveSmallIntegerField(default=8)
+    updated_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class SmsMessage(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    branch = models.ForeignKey(Branch, null=True, on_delete=models.PROTECT)
+    rule = models.ForeignKey(SmsRule, null=True, on_delete=models.PROTECT)
+    event_key = models.CharField(max_length=200)
+    trigger = models.CharField(max_length=40)
+    recipient = models.CharField(max_length=30)
+    recipient_name = models.CharField(max_length=200, blank=True)
+    message = models.TextField(max_length=1000)
+    scheduled_at = models.DateTimeField(db_index=True)
+    status = models.CharField(max_length=12, default='Pending', db_index=True)
+    detail = models.CharField(max_length=500, blank=True)
+    context = models.JSONField(default=dict)
+    sender_id = models.CharField(max_length=30, blank=True)
+    sms_count = models.PositiveIntegerField(null=True)
+    requested_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    claimed_at = models.DateTimeField(null=True)
+    processed_at = models.DateTimeField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['organization', 'event_key'], name='unique_sms_event')]

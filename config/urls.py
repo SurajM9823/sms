@@ -2,8 +2,18 @@ from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
 from organizations import views, auth_api, workspace_api, sms_api, customer_api, inquiry_api, follow_up_api, sales_api, crm_api, project_api
+from organizations import work_api, sms_workflow_api
 
 backend_patterns = [
+    path('workspace/work/', work_api.work),
+    path('workspace/work/<int:pk>/', work_api.detail),
+    path('workspace/work/<int:pk>/attachments/', work_api.attachment_upload),
+    path('workspace/work/<int:pk>/attachments/<int:attachment_id>/', work_api.attachment_download),
+    path('workspace/site-visits/', work_api.site_visits),
+    path('workspace/sms/rules/', sms_workflow_api.rules),
+    path('workspace/sms/policy/', sms_workflow_api.policy),
+    path('workspace/sms/messages/', sms_workflow_api.messages),
+    path('workspace/sms/messages/<int:pk>/', sms_workflow_api.message_action),
     path('workspace/crm/overview/', crm_api.overview),
     path('workspace/sales/', sales_api.sales),
     path('workspace/sales/<int:pk>/', sales_api.detail),

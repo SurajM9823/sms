@@ -1,0 +1,10 @@
+[Unit]
+Description=Process scheduled SMS every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+Unit=sms-worker.service
+
+[Install]
+WantedBy=timers.target
