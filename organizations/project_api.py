@@ -46,7 +46,7 @@ class ProjectForm(forms.ModelForm):
         self.fields['assigned_employee'].queryset = scope.employees.filter(user__is_active=True)
     def clean(self):
         values = super().clean()
-        if values.get('inquiry') and values['inquiry'].customer_id != values.get('customer').pk:
+        if values.get('inquiry') and values.get('customer') and values['inquiry'].customer_id != values['customer'].pk:
             self.add_error('inquiry', 'Choose an inquiry belonging to this customer.')
         branch, employee = values.get('branch'), values.get('assigned_employee')
         if employee and branch and employee.user.branch_id != branch.pk:
