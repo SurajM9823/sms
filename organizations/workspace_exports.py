@@ -5,6 +5,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from xml.sax.saxutils import escape
 from django.http import HttpResponse
 from django.template.loader import render_to_string
+from django.utils.http import content_disposition_header
 
 
 def export_response(request, title, headers, rows):
@@ -39,5 +40,6 @@ def export_response(request, title, headers, rows):
             archive.writestr('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
             archive.writestr('xl/worksheets/sheet1.xml', sheet)
         response = HttpResponse(output.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    response['Content-Disposition'] = f'attachment; filename="{title.lower().replace(" ", "-")}.{mode}"'
+    filename=f'{title.lower().replace(" ", "-").replace(chr(47), "-").replace(chr(92), "-")}.{mode}'
+    response['Content-Disposition'] = content_disposition_header(True,filename)
     return response

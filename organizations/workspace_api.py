@@ -355,6 +355,7 @@ def report_data(report):
             'date': report.date, 'submitted_at': report.submitted_at}
     fields = ['work_completed', 'work_pending', 'remarks'] if isinstance(report, DailyReport) else ['customer_or_org', 'location', 'purpose', 'work_details', 'outcome', 'next_follow_up']
     data.update({name: getattr(report, name) for name in fields})
+    data.update(source_mode=report.source_mode,revision=report.revision,linked_sources=[link.snapshot for link in report.evidence.all()])
     return data
 
 
@@ -372,16 +373,23 @@ def reports(request, kind):
     scope = request.scope
     if request.method == 'POST':
         employees = scope.employees if scope.manage_employees else scope.employees.filter(user=request.user)
-        form = valid(form_class(body(request), employees=employees))
+        from .report_linking import prepare,save_links,save_history
+        data,sources,mode=prepare(scope,kind,body(request))
+        form = valid(form_class(data, employees=employees,linked=bool(sources)))
         with transaction.atomic():
             report = form.save(commit=False)
             report.branch = report.employee.user.branch
+            report.source_mode=mode
             report.full_clean()
             report.save()
+            save_links(report,sources,kind)
+            save_history(report,kind,request.user)
         return JsonResponse(report_data(report), status=201)
-    queryset = model.objects.filter(branch__in=scope.branches).select_related('employee__user', 'branch').order_by('-date', '-pk')
+    queryset = model.objects.filter(branch__in=scope.branches).select_related('employee__user', 'branch').prefetch_related('evidence').order_by('-date', '-pk')
+    if not scope.manage_employees:queryset=queryset.filter(employee__user=request.user)
     queryset = filtered_branch(request, queryset, 'branch_id')
     queryset = dates(request, queryset, 'date')
+    if request.GET.get('source_mode'):queryset=queryset.filter(source_mode=request.GET['source_mode'])
     if request.GET.get('employee') and request.GET['employee'] != 'all':
         queryset = queryset.filter(employee_id=integer(request.GET['employee'], 'employee'))
     search = request.GET.get('search', '').strip()
@@ -391,20 +399,25 @@ def reports(request, kind):
         for field in fields:
             if field != 'next_follow_up':
                 condition |= Q(**{f'{field}__icontains': search})
-        queryset = queryset.filter(condition)
+        condition |= Q(evidence__snapshot__title__icontains=search)|Q(evidence__snapshot__customer__icontains=search)|Q(evidence__snapshot__project__icontains=search)
+        queryset = queryset.filter(condition).distinct()
     if request.GET.get('format') in ('csv', 'xlsx', 'print'):
-        return export_response(request, kind.title() + ' Reports', ['Employee', 'Branch', 'Date', *[field.replace('_', ' ').title() for field in fields]],
-                               ([report.employee.user.get_full_name() or report.employee.user.username, report.branch.name, report.date, *[getattr(report, field) for field in fields]] for report in queryset))
+        return export_response(request, kind.title() + ' Reports', ['Employee', 'Branch', 'Date', *[field.replace('_', ' ').title() for field in fields],'Entry mode','Linked records'],
+                               ([report.employee.user.get_full_name() or report.employee.user.username, report.branch.name, report.date, *[getattr(report, field) for field in fields],report.source_mode,'\n'.join(f'{link.snapshot["key"]} | {link.snapshot["title"]} | {link.snapshot["customer"]} | {link.snapshot["status"]}' for link in report.evidence.all())] for report in queryset))
     return paginate(request, queryset, report_data)
 
 
-@endpoint(['PATCH', 'DELETE'])
+@endpoint(['GET','PATCH', 'DELETE'])
 def report_detail(request, kind, pk):
     model, form_class, fields = report_config(kind)
     scope = request.scope
     report = get_object_or_404(model.objects.filter(branch__in=scope.branches), pk=pk)
     if not scope.manage_employees and report.employee.user_id != request.user.pk:
         raise PermissionDenied
+    if request.method=='GET':
+        result=report_data(report)
+        result['history']=[{'id':entry.pk,'actor':entry.actor.get_full_name() or entry.actor.username if entry.actor else 'Former user','reason':entry.reason,'created_at':entry.created_at,'data':entry.data} for entry in report.history.select_related('actor').all()]
+        return JsonResponse(result)
     if request.method == 'DELETE':
         report.delete()
         return JsonResponse({'deleted': True})
@@ -414,10 +427,22 @@ def report_detail(request, kind, pk):
     if 'employee' in incoming and str(incoming['employee']) != str(report.employee_id):
         raise InvalidRequest('A submitted report cannot be moved to another employee.')
     data.update(incoming)
+    from .report_linking import prepare,save_links,save_history
+    expected=integer(incoming.get('revision',report.revision),'revision',minimum=0)
+    reason=str(incoming.get('reason','')).strip()
+    if (report.source_mode!='manual' or incoming.get('source_mode','manual')!='manual') and not reason:raise InvalidRequest('Add a reason for changing this linked report.')
+    if len(reason)>1000:raise InvalidRequest('Use a correction reason under 1000 characters.')
+    data,sources,mode=prepare(scope,kind,data,report)
     with transaction.atomic():
-        report = valid(form_class(data, employees=Employee.objects.filter(pk=report.employee_id), instance=report)).save(commit=False)
+        if not model.objects.filter(pk=report.pk,revision=expected).update(revision=F('revision')+1):raise InvalidRequest('This report changed. Reload before saving.')
+        if not report.history.exists():save_history(report,kind,request.user,'Original saved report')
+        report = valid(form_class(data, employees=Employee.objects.filter(pk=report.employee_id), instance=report,linked=bool(sources))).save(commit=False)
+        report.revision=expected+1
+        report.source_mode=mode
         report.full_clean()
         report.save()
+        save_links(report,sources,kind)
+        save_history(report,kind,request.user,reason)
     return JsonResponse(report_data(report))
 
 

@@ -64,9 +64,10 @@ class DailyReportForm(forms.ModelForm):
         model = DailyReport
         fields = ['employee', 'date', 'work_completed', 'work_pending', 'remarks']
 
-    def __init__(self, *args, employees, **kwargs):
+    def __init__(self, *args, employees, linked=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['employee'].queryset = employees
+        self.fields['work_completed'].required = not linked
 
 
 class FieldReportForm(forms.ModelForm):
@@ -74,6 +75,8 @@ class FieldReportForm(forms.ModelForm):
         model = FieldReport
         fields = ['employee', 'date', 'customer_or_org', 'location', 'purpose', 'work_details', 'outcome', 'next_follow_up']
 
-    def __init__(self, *args, employees, **kwargs):
+    def __init__(self, *args, employees, linked=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['employee'].queryset = employees
+        for key in ['customer_or_org','location','purpose','work_details']:
+            self.fields[key].required = not linked
