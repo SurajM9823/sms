@@ -6,12 +6,20 @@ from organizations import work_api, sms_workflow_api
 from organizations import product_categories_api
 from organizations import report_api
 from organizations import notification_api
+from organizations import performance_api
 from organizations import chat_api
+from organizations import document_api
 
 backend_patterns = [
+    path('workspace/reports/performance/', performance_api.performance),
     path('workspace/notifications/', notification_api.notifications),
     path('workspace/notifications/subscriptions/', notification_api.subscriptions),
     path('workspace/notifications/test/', notification_api.test_notification),
+    path('workspace/documents/catalog/', document_api.catalog),
+    path('workspace/documents/', document_api.documents),
+    path('workspace/documents/files/', document_api.upload_files),
+    path('workspace/documents/folders/<int:pk>/', document_api.folder_detail),
+    path('workspace/documents/files/<int:pk>/', document_api.file_detail),
     path('workspace/chat/users/', chat_api.users),
     path('workspace/chat/unread/', chat_api.unread),
     path('workspace/chat/conversations/', chat_api.conversations),

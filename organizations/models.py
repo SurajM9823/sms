@@ -249,6 +249,49 @@ class ProjectAttachment(models.Model):
         constraints = [models.UniqueConstraint(fields=['project', 'sha256'], condition=models.Q(sha256__gt=''), name='unique_project_attachment_content')]
 
 
+def office_document_path(instance, filename):
+    import uuid
+    from pathlib import Path
+    return f'documents/{instance.organization_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class DocumentFolder(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.PROTECT, related_name='document_folders')
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='document_folders')
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='children')
+    customer = models.ForeignKey('Customer', null=True, blank=True, on_delete=models.PROTECT, related_name='document_folders')
+    project = models.ForeignKey('Project', null=True, blank=True, on_delete=models.PROTECT, related_name='document_folders')
+    name = models.CharField(max_length=120)
+    created_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='created_document_folders')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'pk']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'branch', 'parent', 'name'], name='unique_document_folder_name'),
+        ]
+
+
+class OfficeDocument(models.Model):
+    CATEGORIES = [(value, value) for value in ['Quotation', 'Drawing', 'Measurement', 'Handover', 'Other']]
+
+    organization = models.ForeignKey('Organization', on_delete=models.PROTECT, related_name='office_documents')
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT, related_name='office_documents')
+    folder = models.ForeignKey(DocumentFolder, null=True, blank=True, on_delete=models.PROTECT, related_name='documents')
+    file = models.FileField(upload_to=office_document_path)
+    original_name = models.CharField(max_length=255)
+    category = models.CharField(max_length=20, choices=CATEGORIES, default='Other')
+    content_type = models.CharField(max_length=120)
+    size = models.PositiveBigIntegerField()
+    sha256 = models.CharField(max_length=64)
+    uploaded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='office_documents')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+
+
 class FollowUp(models.Model):
     ACTIONS = [(v, v) for v in ['Call', 'Showroom meeting', 'Site visit', 'Send quotation', 'Measurement', 'Other']]
     OUTCOMES = [(v, v) for v in ['Customer interested', 'Wants more time', 'Needs site visit', 'Quotation required', 'Purchased', 'Not interested', 'Other']]

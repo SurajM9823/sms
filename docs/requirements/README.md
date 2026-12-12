@@ -6,6 +6,7 @@ The product follows customers from first contact through inquiries, follow-ups, 
 
 | Document | Read it for |
 | --- | --- |
+| [Employee performance reports](EMPLOYEE_PERFORMANCE.md) | Employee comparison, unique totals, metric definitions, previous periods, drill-down and exports |
 | [Change 13 deployment check](DEPLOYMENT_CHECK_13.md) | Persistent notification inbox, workflow alerts, WebSocket delivery and browser Web Push |
 | [Project requirements](PROJECT_REQUIREMENTS.md) | Module requirements, fields, workflows, business rules, reports, UI boundaries and acceptance criteria |
 | [Open decisions](OPEN_DECISIONS.md) | Questions that need business answers, scope ambiguities and suggested starting positions |
