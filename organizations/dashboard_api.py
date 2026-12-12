@@ -45,7 +45,7 @@ def context(request):
 
 def cohort(rows,field,start,end):return rows.filter(**{field+'__range':(start,end)})
 def money(rows):return format(Sale.objects.filter(pk__in=rows.values('pk')).aggregate(value=Sum('amount'))['value'] or Decimal('0.00'),'.2f')
-def count_groups(rows,field):return [{'label':row[field] or 'Unspecified','count':row['count']} for row in rows.order_by().values(field).annotate(count=Count('pk',distinct=True)).order_by('-count',field)]
+def count_groups(rows,field):return [{'label':row[field] or 'Unspecified','filter_value':row[field],'count':row['count']} for row in rows.order_by().values(field).annotate(count=Count('pk',distinct=True)).order_by('-count',field)]
 def percentage(n,d):return format(Decimal(n)*100/Decimal(d),'.1f') if d else None
 
 
@@ -154,22 +154,35 @@ def dashboard(request):
     if section=='records':
         metric=request.GET.get('metric','inquiries');which=metric
         if metric in ('customers','new_customers'):rows=data['customers'].filter(created_at__date__lte=end) if metric=='customers' else period('customers');which='customers'
-        elif metric in ('inquiries','open_inquiries','converted'):
+        elif metric in ('inquiries','open_inquiries','converted','finalized_inquiries'):
             rows=period('inquiries');which='inquiries'
             if metric=='open_inquiries':rows=rows.exclude(status__in=['Won','Lost'])
             if metric=='converted':rows=rows.filter(status='Won')
+            if metric=='finalized_inquiries':rows=rows.filter(status__in=['Won','Lost'])
             if request.GET.get('status'):rows=rows.filter(status=request.GET['status'])
             if request.GET.get('source'):rows=rows.filter(source=request.GET['source'])
         elif metric=='sales':
             rows=period('sales')
             if request.GET.get('category'):rows=rows.filter(categories__name=request.GET['category']).distinct()
+            if request.GET.get('category_missing')=='true':rows=rows.filter(categories__isnull=True)
+        elif metric in ('repeat_customers','multiple_inquiries'):
+            source=data['sales'] if metric=='repeat_customers' else data['inquiries']
+            ids=source.order_by().values('customer_id').annotate(total=Count('pk',distinct=True)).filter(total__gt=1).values('customer_id')
+            rows=data['customers'].filter(pk__in=ids);which='customers'
+        elif metric in ('customer_activities','customer_inquiries','customer_projects'):
+            which={'customer_activities':'visits','customer_inquiries':'inquiries','customer_projects':'projects'}[metric]
+            rows=period('visits') if metric=='customer_activities' else data[which]
+            if metric=='customer_projects':rows=rows.filter(status='Active')
+        elif metric=='sms':
+            scope.require_owner();rows=period('sms')
+            if request.GET.get('status'):rows=rows.filter(status=request.GET['status'])
         elif metric in ('projects','active_projects','completed_projects'):
             rows=period('projects');which='projects'
             if metric!='projects':rows=rows.filter(status='Active' if metric=='active_projects' else 'Completed')
             if request.GET.get('health'):
                 rows=rows.annotate(has_issues=Exists(data['work'].filter(project_id=OuterRef('pk'),work_type='Project issue').exclude(status__in=['Approved','Cancelled'])),has_late=Exists(data['work'].filter(project_id=OuterRef('pk'),due_at__lt=now).exclude(status__in=['Approved','Cancelled'])))
                 rows=rows.annotate(health=Case(When(status='Completed',then=Value('Completed')),When(status='Cancelled',then=Value('Cancelled')),When(expected_completion__lt=today,then=Value('Delayed')),When(Q(has_late=True)|Q(has_issues=True)|Q(expected_completion__lte=today+timedelta(days=7)),then=Value('At Risk')),When(expected_completion__isnull=True,then=Value('No deadline')),default=Value('On Track'),output_field=CharField())).filter(health=request.GET['health'])
-        elif metric in ('pending_tasks','overdue_tasks','awaiting_review','issues','tasks_today','in_progress','visits_scheduled_today'):
+        elif metric in ('pending_tasks','overdue_tasks','awaiting_review','issues','tasks_today','in_progress','visits_scheduled_today','project_tasks'):
             which='work';rows=period('work') if metric=='pending_tasks' else data['work']
             if metric=='pending_tasks':rows=rows.filter(status__in=['Assigned','In Progress','Returned'])
             if metric=='overdue_tasks':rows=rows.filter(due_at__lt=now).exclude(status__in=['Submitted','Approved','Cancelled'])
@@ -178,8 +191,10 @@ def dashboard(request):
             if metric=='tasks_today':rows=rows.filter(due_at__date=today)
             if metric=='in_progress':rows=rows.filter(status='In Progress')
             if metric=='visits_scheduled_today':rows=rows.filter(work_type__in=['Site visit','Measurement','Meeting'],due_at__date=today).exclude(status='Cancelled')
-        elif metric in ('followups','followups_today','overdue_followups'):
-            which='followups';rows=period('followups') if metric=='followups' else data['followups'].filter(status='Pending')
+        elif metric in ('followups','followups_today','overdue_followups','eligible_followups','rescheduled_followups'):
+            which='followups';rows=period('followups') if metric in ('followups','eligible_followups') else data['followups'].filter(status='Pending')
+            if metric=='eligible_followups':rows=rows.exclude(status='Cancelled')
+            if metric=='rescheduled_followups':rows=data['followups'].filter(changes__kind='Rescheduled',changes__changed_at__date__range=(start,end)).distinct()
             if metric=='followups_today':rows=rows.filter(due_at__date=today)
             if metric=='overdue_followups':rows=rows.filter(due_at__lt=now)
             if request.GET.get('status'):rows=rows.filter(status=request.GET['status'])
@@ -194,6 +209,15 @@ def dashboard(request):
             payload=__import__('json').loads(response.content);payload['columns']=[{'key':k,'label':v} for k,v in [('employee','Employee'),('branch','Branch'),('department','Department'),('designation','Designation')]]
             return JsonResponse(payload)
         else:raise InvalidRequest('Choose a supported dashboard metric.')
+        if request.GET.get('customer'):
+            customer=get_object_or_404(data['customers'],pk=integer(request.GET['customer'],'customer'))
+            if which not in ('customers','inquiries','sales','projects','work','visits','site-visits','followups'):raise InvalidRequest('This metric cannot be filtered by customer.')
+            rows=rows.filter(**{('pk' if which=='customers' else 'inquiry__customer_id' if which=='followups' else 'customer_id'):customer.pk})
+        if request.GET.get('project'):
+            project=get_object_or_404(data['projects'],pk=integer(request.GET['project'],'project'))
+            if which!='work':raise InvalidRequest('This metric cannot be filtered by project.')
+            rows=rows.filter(project=project)
+        if which=='work' and request.GET.get('task_status'):rows=rows.filter(status=request.GET['task_status'])
         rows,serializer,columns=report_api.dataset(request,which,rows)
         response=paginate(request,rows,serializer);payload=__import__('json').loads(response.content);payload['columns']=columns;return JsonResponse(payload)
     if section=='timeline':

@@ -61,8 +61,11 @@ def generate_reminders(now=None, heartbeat=None):
         emit(message.organization, [message.organization.owner_id], f'sms-problem:{message.pk}:{message.status}:{message.attempts}',
             'sms_problem', f'SMS {message.status.lower()}: {message.recipient_name or "recipient"}',
             f'{message.trigger}\n{message.detail}', '/sms/history')
-    for work in WorkItem.objects.filter(due_at__lte=now + timedelta(minutes=30), branch__status='Active'
-            ).exclude(status__in=['Submitted', 'Approved', 'Cancelled']).select_related('organization', 'branch__organization', 'customer', 'assigned_employee__user'):
+    for work in WorkItem.objects.filter(
+        due_at__lte=now + timedelta(minutes=30), branch__status='Active'
+    ).exclude(status__in=['Submitted', 'Approved', 'Cancelled']).select_related(
+        'organization', 'branch__organization', 'customer', 'assigned_employee__user'
+    ):
         if heartbeat: heartbeat()
         overdue = work.due_at < now
         recipients = [e.user for e in work.assigned_employees.select_related('user')] or [work.assigned_employee.user]
