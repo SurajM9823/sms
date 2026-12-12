@@ -1,6 +1,7 @@
 """Scheduled inquiry actions and outcome-required completion; no SMS dispatch."""
 import hashlib
 import json
+from datetime import timedelta
 from django import forms
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
@@ -35,9 +36,16 @@ def fingerprint(data):
 class ScheduleForm(forms.ModelForm):
     request_id = forms.UUIDField()
 
+    def clean(self):
+        values=super().clean()
+        start,end=values.get('due_at'),values.get('calendar_end')
+        if start and end and (end<=start or end>start+timedelta(days=31)):
+            self.add_error('calendar_end','End must be after start and within 31 days.')
+        return values
+
     class Meta:
         model = FollowUp
-        fields = ['action', 'due_at', 'priority', 'assigned_employee', 'notes']
+        fields = ['action', 'due_at', 'priority', 'assigned_employee', 'notes','calendar_end']
 
     def __init__(self, *args, scope, inquiry, **kwargs):
         super().__init__(*args, **kwargs)
@@ -81,7 +89,7 @@ def serialize(row, scope):
     return {'id': row.pk, 'inquiry_id': row.inquiry_id, 'customer_id': row.inquiry.customer_id,
             'customer_name': row.inquiry.customer.name, 'customer_mobile': row.inquiry.customer.mobile,
             'branch': {'id': row.inquiry.branch_id, 'name': row.inquiry.branch.name},
-            'action': row.action, 'due_at': row.due_at.isoformat(), 'priority': row.priority, 'notes': row.notes,
+            'action': row.action, 'due_at': row.due_at.isoformat(), 'calendar_end':row.calendar_end.isoformat() if row.calendar_end else None, 'priority': row.priority, 'notes': row.notes,
             'assigned_employee': {'id': row.assigned_employee_id, 'name': row.assigned_employee.user.get_full_name() or row.assigned_employee.user.username} if row.assigned_employee else None,
             'status': row.status, 'overdue': row.status == 'Pending' and row.due_at < timezone.now(),
             'outcome': row.outcome, 'outcome_notes': row.outcome_notes,
@@ -157,6 +165,8 @@ def follow_ups(request):
     if inquiry.status == 'Lost':
         raise InvalidRequest('Reopen the inquiry before scheduling new work.')
     form = valid(ScheduleForm(data, scope=scope, inquiry=inquiry))
+    from .calendar_api import end_time
+    end_time(form.cleaned_data['due_at'],form.cleaned_data.get('calendar_end'))
     try:
         with transaction.atomic():
             row = save_schedule(form, inquiry, request.user, digest)
@@ -233,7 +243,10 @@ def change(request, pk, kind):
     if kind == 'Rescheduled' and row.inquiry.customer.status != 'Active':
         raise InvalidRequest('Activate the customer before rescheduling work.')
     due_at = form.cleaned_data.get('due_at', row.due_at)
-    if kind == 'Rescheduled' and due_at == row.due_at:
+    from .calendar_api import end_time
+    proposed=data.get('calendar_end') if 'calendar_end' in data else row.calendar_end+(due_at-row.due_at) if row.calendar_end else None
+    new_end=end_time(due_at,proposed) if kind=='Rescheduled' else row.calendar_end
+    if kind == 'Rescheduled' and due_at == row.due_at and new_end==row.calendar_end:
         raise InvalidRequest('Choose a different follow-up date and time.')
     try:
         with transaction.atomic():
@@ -243,10 +256,12 @@ def change(request, pk, kind):
                                cancellation_reason=form.cleaned_data['reason'])
             else:
                 updates['due_at'] = due_at
+                updates['calendar_end']=new_end
             changed = FollowUp.objects.filter(pk=row.pk, status='Pending', version=form.cleaned_data['version']).update(**updates)
             if not changed:
                 raise InvalidRequest('This follow-up changed since you opened it. Refresh follow-ups before trying again.')
             FollowUpChange.objects.create(follow_up=row, kind=kind, old_due_at=row.due_at, new_due_at=due_at,
+                old_calendar_end=row.calendar_end,new_calendar_end=updates.get('calendar_end',row.calendar_end),
                 old_status=row.status, new_status='Cancelled' if kind == 'Cancelled' else row.status,
                 reason=form.cleaned_data['reason'], changed_by=request.user, request_id=request_id, request_fingerprint=digest)
             CustomerActivity.objects.create(customer=row.inquiry.customer, inquiry=row.inquiry, branch=row.inquiry.branch,
@@ -274,6 +289,8 @@ def history(request, pk):
     row = get_object_or_404(queryset(request.scope), pk=pk)
     return paginate(request, row.changes.select_related('changed_by'), lambda item: {
         'id': item.pk, 'kind': item.kind, 'old_due_at': item.old_due_at.isoformat(), 'new_due_at': item.new_due_at.isoformat(),
+        'old_calendar_end':item.old_calendar_end.isoformat() if item.old_calendar_end else None,
+        'new_calendar_end':item.new_calendar_end.isoformat() if item.new_calendar_end else None,
         'old_status': item.old_status, 'new_status': item.new_status, 'reason': item.reason,
         'changed_by': item.changed_by.get_full_name() or item.changed_by.username if item.changed_by else 'Former user',
         'changed_at': item.changed_at.isoformat(),

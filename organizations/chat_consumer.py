@@ -1,3 +1,5 @@
+import logging
+
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -6,6 +8,8 @@ from .chat_access import can_access_chat_conversation
 from .chat_services import broadcast_chat_message, save_chat_message
 from .models import ChatConversation
 from .workspace_api import Scope
+
+logger = logging.getLogger(__name__)
 
 
 class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
@@ -31,6 +35,13 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
             return
         action = content.get('type')
         conversation_id = content.get('conversation_id')
+        if action == 'ping':
+            try:
+                await self.channel_layer.send(self.channel_name, {'type': 'chat_pong'})
+            except Exception:
+                logger.exception('Chat heartbeat could not reach the channel layer for user %s.', self.scope['user'].pk)
+                await self.close(code=1011)
+            return
         if action in ('join', 'leave'):
             if type(conversation_id) is not int or conversation_id < 1:
                 await self.send_json({'type': 'chat.error', 'error': 'Choose a valid conversation.'})
@@ -47,6 +58,27 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
             await self.channel_layer.group_add(group, self.channel_name)
             self.conversation_groups.add(group)
             await self.send_json({'type': 'chat.joined', 'conversation_id': conversation_id})
+            return
+        if action == 'typing':
+            if type(conversation_id) is not int or conversation_id < 1:
+                await self.send_json({'type': 'chat.error', 'error': 'Choose a valid conversation.'})
+                return
+            group = f'chat_conversation_{conversation_id}'
+            if group not in self.conversation_groups or not await self.can_access_conversation(conversation_id):
+                await self.send_json({'type': 'chat.error', 'error': 'Join this conversation before sending typing updates.'})
+                return
+            active = content.get('active')
+            if type(active) is not bool:
+                await self.send_json({'type': 'chat.error', 'error': 'Typing state must be true or false.'})
+                return
+            user = self.scope['user']
+            await self.channel_layer.group_send(group, {
+                'type': 'chat_typing',
+                'conversation_id': conversation_id,
+                'user_id': user.pk,
+                'user_name': user.get_full_name() or user.username,
+                'active': active,
+            })
             return
         if action == 'message':
             if type(conversation_id) is not int or conversation_id < 1:
@@ -75,6 +107,19 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
 
     async def chat_message(self, event):
         await self.send_json({'type': 'chat.message', 'message': event['payload']})
+
+    async def chat_typing(self, event):
+        if event['user_id'] != self.scope['user'].pk:
+            await self.send_json({
+                'type': 'chat.typing',
+                'conversation_id': event['conversation_id'],
+                'user_id': event['user_id'],
+                'user_name': event['user_name'],
+                'active': event['active'],
+            })
+
+    async def chat_pong(self, event):
+        await self.send_json({'type': 'chat.pong'})
 
     async def chat_notification(self, event):
         if not await self.session_active(event.get('organization_id')):

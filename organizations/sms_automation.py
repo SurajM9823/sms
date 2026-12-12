@@ -82,7 +82,7 @@ def work_notice(work, trigger, event_key, scheduled_at=None, recipient=None):
     employee = recipient or work.assigned_employee
     member = employee.pk == work.assigned_employee_id or work.assigned_employees.filter(pk=employee.pk).exists()
     return queue(work.organization, work.branch, trigger, event_key, employee.phone, str(employee),
-                 {'employee': str(employee), 'customer': work.customer.name, 'title': work.title,
+                 {'employee': str(employee), 'customer': work.customer.name if work.customer_id else 'Internal task', 'title': work.title,
                   'project': work.project.name if work.project else '', 'due_at': timezone.localtime(work.due_at).strftime('%Y-%m-%d %H:%M')},
                  {'work_id': work.pk, 'assignee_id': work.assigned_employee_id,
                   'due_at': work.due_at.isoformat(), 'employee_id': employee.pk, 'work_participant_id': employee.pk if member else None,

@@ -30,8 +30,8 @@ def source_rows(scope,employee,day,kind,report=None):
     result=[]
     for work in works:
         people='; '.join(' · '.join(str(person.get(key,'')) for key in ['name','phone','role','company'] if person.get(key)) for person in work.met_contacts)
-        result.append({'key':f'work:{work.pk}','kind':'work','id':work.pk,'title':work.title,'type':work.work_type,'customer':work.customer.name,
-            'customer_id':work.customer_id,'activity_id':work.activity_id,'mobile':work.customer.mobile,'project':work.project.name if work.project else '',
+        result.append({'key':f'work:{work.pk}','kind':'work','id':work.pk,'title':work.title,'type':work.work_type,'customer':work.customer.name if work.customer_id else 'Internal task',
+            'customer_id':work.customer_id,'activity_id':work.activity_id,'mobile':work.customer.mobile if work.customer_id else '', 'project':work.project.name if work.project else '',
             'project_id':work.project_id,'status':work.status,'date':(work.occurred_at or (work.activity.occurred_at if work.activity_id else work.due_at)).isoformat(),
             'date_basis':'Actual work/visit' if work.occurred_at or work.activity_id else 'Task due date',
             'location':work.location,'people':people,'discussed':work.discussed,'notes':work.instructions,'outcome':work.outcome,

@@ -331,6 +331,7 @@ class FollowUp(models.Model):
     inquiry = models.ForeignKey(Inquiry, on_delete=models.PROTECT, related_name='follow_ups')
     action = models.CharField(max_length=30, choices=ACTIONS)
     due_at = models.DateTimeField(db_index=True)
+    calendar_end = models.DateTimeField(null=True, blank=True)
     priority = models.CharField(max_length=6, choices=[(v, v) for v in ['High', 'Medium', 'Low']], default='Medium')
     assigned_employee = models.ForeignKey('Employee', null=True, blank=True, on_delete=models.PROTECT, related_name='follow_ups')
     notes = models.TextField(max_length=2000, blank=True)
@@ -360,6 +361,8 @@ class FollowUpChange(models.Model):
     kind = models.CharField(max_length=11, choices=[('Rescheduled', 'Rescheduled'), ('Cancelled', 'Cancelled')])
     old_due_at = models.DateTimeField()
     new_due_at = models.DateTimeField()
+    old_calendar_end = models.DateTimeField(null=True, blank=True)
+    new_calendar_end = models.DateTimeField(null=True, blank=True)
     old_status = models.CharField(max_length=9)
     new_status = models.CharField(max_length=9)
     reason = models.TextField(max_length=2000)
@@ -551,11 +554,11 @@ class SmsTestAttempt(models.Model):
 
 
 class WorkItem(models.Model):
-    TYPES = [(v, v) for v in ['Site visit', 'Measurement', 'Meeting', 'Quotation', 'Project issue', 'Other']]
+    TYPES = [(v, v) for v in ['Site visit', 'Measurement', 'Meeting', 'Quotation', 'Project issue', 'Office task', 'Other']]
     STATUSES = [(v, v) for v in ['Assigned', 'In Progress', 'Submitted', 'Approved', 'Returned', 'Cancelled']]
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT)
-    customer = models.ForeignKey(Customer, on_delete=models.PROTECT)
+    customer = models.ForeignKey(Customer, null=True, blank=True, on_delete=models.PROTECT)
     inquiry = models.ForeignKey(Inquiry, null=True, blank=True, on_delete=models.PROTECT)
     project = models.ForeignKey(Project, null=True, blank=True, on_delete=models.PROTECT, related_name='work_items')
     title = models.CharField(max_length=200)
@@ -566,6 +569,7 @@ class WorkItem(models.Model):
     categories = models.ManyToManyField(ProductCategory, blank=True, related_name='work_items')
     created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
     due_at = models.DateTimeField(db_index=True)
+    calendar_end = models.DateTimeField(null=True, blank=True)
     location = models.CharField(max_length=500, blank=True)
     instructions = models.TextField(max_length=4000, blank=True)
     status = models.CharField(max_length=12, choices=STATUSES, default='Assigned')

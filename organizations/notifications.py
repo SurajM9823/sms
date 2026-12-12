@@ -61,8 +61,8 @@ def generate_reminders(now=None, heartbeat=None):
         emit(message.organization, [message.organization.owner_id], f'sms-problem:{message.pk}:{message.status}:{message.attempts}',
             'sms_problem', f'SMS {message.status.lower()}: {message.recipient_name or "recipient"}',
             f'{message.trigger}\n{message.detail}', '/sms/history')
-    for work in WorkItem.objects.filter(due_at__lte=now + timedelta(minutes=30), branch__status='Active',
-            customer__status='Active').exclude(status__in=['Submitted', 'Approved', 'Cancelled']).select_related('organization', 'branch__organization', 'customer', 'assigned_employee__user'):
+    for work in WorkItem.objects.filter(due_at__lte=now + timedelta(minutes=30), branch__status='Active'
+            ).exclude(status__in=['Submitted', 'Approved', 'Cancelled']).select_related('organization', 'branch__organization', 'customer', 'assigned_employee__user'):
         if heartbeat: heartbeat()
         overdue = work.due_at < now
         recipients = [e.user for e in work.assigned_employees.select_related('user')] or [work.assigned_employee.user]
@@ -70,7 +70,7 @@ def generate_reminders(now=None, heartbeat=None):
         due = timezone.localtime(work.due_at).strftime('%d %b %Y, %H:%M')
         emit(work.organization, recipients, f'work-reminder:{work.pk}:{work.due_at.isoformat()}:{"late:"+today if overdue else "due"}',
             'work_overdue' if overdue else 'work_due', f'Work {"overdue" if overdue else "due soon"}: {work.title}',
-            f'{work.customer.name} · {work.branch.name}\nDue: {due}\nStatus: {work.status}', f'/work/{work.pk}')
+            f'{work.customer.name if work.customer_id else "Internal task"} · {work.branch.name}\nDue: {due}\nStatus: {work.status}', f'/work/{work.pk}')
     for item in FollowUp.objects.filter(status='Pending', due_at__lte=now + timedelta(minutes=30),
             inquiry__branch__status='Active', inquiry__customer__status='Active').select_related(
                 'inquiry__customer__organization', 'inquiry__branch__organization', 'assigned_employee__user'):

@@ -41,12 +41,12 @@ def serialize(row, scope, detail=False):
         actions.extend(['reassign', 'participants', 'reschedule', 'cancel'])
     data = {'id': row.pk, 'title': row.title, 'work_type': row.work_type, 'priority': row.priority,
             'branch': {'id': row.branch_id, 'name': row.branch.name},
-            'customer': {'id': row.customer_id, 'name': row.customer.name, 'mobile': row.customer.mobile},
+            'customer': {'id': row.customer_id, 'name': row.customer.name, 'mobile': row.customer.mobile} if row.customer_id else None,
             'inquiry_id': row.inquiry_id, 'project': {'id': row.project_id, 'name': row.project.name} if row.project else None,
             'assigned_employee': {'id': row.assigned_employee_id, 'name': str(row.assigned_employee)},
             'assigned_employees': [{'id': e.pk, 'name': str(e)} for e in row.assigned_employees.all()] or [{'id': row.assigned_employee_id, 'name': str(row.assigned_employee)}],
             'categories': list(row.categories.values('id', 'name')),
-            'created_by': name(row.created_by), 'due_at': row.due_at.isoformat(), 'location': row.location,
+            'created_by': name(row.created_by), 'due_at': row.due_at.isoformat(), 'calendar_end':row.calendar_end.isoformat() if row.calendar_end else None, 'location': row.location,
             'instructions': row.instructions, 'status': row.status, 'outcome': row.outcome,
             'met_contacts': row.met_contacts, 'discussed': row.discussed, 'latitude': str(row.latitude) if row.latitude is not None else None,
             'longitude': str(row.longitude) if row.longitude is not None else None,
@@ -69,7 +69,7 @@ class WorkForm(forms.ModelForm):
         model = WorkItem
         fields = ['branch', 'customer', 'inquiry', 'project', 'title', 'work_type', 'priority',
                   'assigned_employee', 'assigned_employees', 'categories', 'due_at', 'location', 'latitude',
-                  'longitude', 'instructions', 'request_id']
+                  'longitude', 'instructions', 'request_id','calendar_end']
 
     def __init__(self, *args, scope, **kwargs):
         super().__init__(*args, **kwargs)
@@ -84,12 +84,18 @@ class WorkForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        if data.get('due_at') and data.get('calendar_end'):
+            from .calendar_api import end_time
+            end_time(data['due_at'],data['calendar_end'])
         customer, project, inquiry, branch, employee = [data.get(k) for k in ['customer', 'project', 'inquiry', 'branch', 'assigned_employee']]
+        if not customer and project:
+            customer = data['customer'] = project.customer
+        if not customer and inquiry:
+            customer = data['customer'] = inquiry.customer
         if project and customer and project.customer_id != customer.pk: self.add_error('project', 'Project must belong to the selected customer.')
         if project and branch and project.branch_id != branch.pk: self.add_error('project', 'Project must belong to the selected branch.')
         if inquiry and customer and inquiry.customer_id != customer.pk: self.add_error('inquiry', 'Inquiry must belong to the selected customer.')
         if inquiry and branch and inquiry.branch_id != branch.pk: self.add_error('inquiry', 'Inquiry must belong to the selected branch.')
-        if data.get('work_type') == 'Project issue' and not project: self.add_error('project', 'Select the project with the issue.')
         if employee and branch and employee.user.branch_id != branch.pk: self.add_error('assigned_employee', 'Choose an active employee in this branch.')
         if employee and not self.scope.manage_employees and employee.user_id != self.scope.user.pk:
             self.add_error('assigned_employee', 'You can register work only for yourself.')
@@ -106,7 +112,8 @@ def event(row, action, user, notes):
                   'categories': list(row.categories.values('id', 'name')), 'met_contacts': row.met_contacts, 'discussed': row.discussed,
                   'location': row.location, 'latitude': str(row.latitude) if row.latitude is not None else None,
                   'longitude': str(row.longitude) if row.longitude is not None else None,
-                  'due_at': row.due_at.isoformat(), 'outcome': row.outcome, 'next_action': row.next_action,
+                  'due_at': row.due_at.isoformat(), 'calendar_end': row.calendar_end.isoformat() if row.calendar_end else None,
+                  'outcome': row.outcome, 'next_action': row.next_action,
                   'next_date': str(row.next_date or ''), 'occurred_at': row.occurred_at.isoformat() if row.occurred_at else None})
 
 
@@ -134,7 +141,7 @@ def work(request):
         if request.GET.get('format'):
             return export_response(request, 'Work and project issues',
                 ['Title', 'Type', 'Status', 'Priority', 'Customer', 'Mobile', 'Project', 'Employees', 'Products / categories', 'Branch', 'Due', 'Actual visit', 'Location', 'Latitude', 'Longitude', 'People met / phone', 'Discussed', 'Outcome', 'Next action', 'Next date'],
-                ((r.title, r.work_type, r.status, r.priority, r.customer.name, r.customer.mobile, r.project.name if r.project else '', ', '.join(str(e) for e in r.assigned_employees.all()) or str(r.assigned_employee), ', '.join(c.name for c in r.categories.all()), r.branch.name, r.due_at, r.occurred_at, r.location, r.latitude, r.longitude, people_text(r.met_contacts), r.discussed, r.outcome, r.next_action, r.next_date) for r in result))
+                ((r.title, r.work_type, r.status, r.priority, r.customer.name if r.customer_id else 'Internal task', r.customer.mobile if r.customer_id else '', r.project.name if r.project else '', ', '.join(str(e) for e in r.assigned_employees.all()) or str(r.assigned_employee), ', '.join(c.name for c in r.categories.all()), r.branch.name, r.due_at, r.occurred_at, r.location, r.latitude, r.longitude, people_text(r.met_contacts), r.discussed, r.outcome, r.next_action, r.next_date) for r in result))
         return paginate(request, result, lambda r: serialize(r, scope))
     data = body(request)
     request_id = forms.UUIDField().clean(data.get('request_id'))
@@ -190,7 +197,11 @@ def detail(request, pk):
     if action == 'participants':
         employees = forms.ModelMultipleChoiceField(queryset=scope.employees.filter(user__branch_id=row.branch_id, user__is_active=True)).clean(data.get('assigned_employees'))
         if row.assigned_employee_id not in [e.pk for e in employees]: raise InvalidRequest('Include the lead employee or use Reassign work to change the lead.')
-    if action == 'reschedule': updates['due_at'] = forms.DateTimeField().clean(data.get('due_at'))
+    if action == 'reschedule':
+        from .calendar_api import end_time
+        updates['due_at'] = forms.DateTimeField().clean(data.get('due_at'))
+        proposed=data.get('calendar_end') if 'calendar_end' in data else row.calendar_end+(updates['due_at']-row.due_at) if row.calendar_end else None
+        updates['calendar_end']=end_time(updates['due_at'],proposed)
     with transaction.atomic():
         if not WorkItem.objects.filter(pk=row.pk, version=version).update(**updates, version=F('version') + 1, updated_at=timezone.now()):
             raise InvalidRequest('This work changed. Reload and review the latest history.')
@@ -198,7 +209,7 @@ def detail(request, pk):
         if action == 'reassign': row.assigned_employees.set([row.assigned_employee_id])
         if action == 'participants': row.assigned_employees.set(employees)
         event(row, action, request.user, notes or row.outcome)
-        if action == 'submit' and not row.activity_id:
+        if action == 'submit' and row.customer_id and not row.activity_id:
             activity = CustomerActivity.objects.create(customer=row.customer, inquiry=row.inquiry, is_initial=False,
                 branch=row.branch, recorded_by=request.user, activity_type=row.work_type if row.work_type in ('Site visit', 'Measurement', 'Meeting') else 'Work submitted',
                 notes=f'{row.title}\nPeople met: {people_text(row.met_contacts)}\nDiscussed: {row.discussed}\nOutcome: {row.outcome}\nLocation: {row.location}\nNext: {row.next_action} {row.next_date or ""}', occurred_at=row.occurred_at)
@@ -243,7 +254,7 @@ def calendar(request):
             'id': f'work-{row.pk}', 'record_type': 'work', 'record_id': row.pk,
             'title': row.title, 'work_type': row.work_type, 'start': row.due_at.isoformat(),
             'status': row.status, 'priority': row.priority, 'version': row.version,
-            'customer': {'id': row.customer_id, 'name': row.customer.name, 'mobile': row.customer.mobile},
+            'customer': {'id': row.customer_id, 'name': row.customer.name, 'mobile': row.customer.mobile} if row.customer_id else None,
             'branch': {'id': row.branch_id, 'name': row.branch.name},
             'project': {'id': row.project_id, 'name': row.project.name} if row.project else None,
             'inquiry_id': row.inquiry_id, 'employee': str(row.assigned_employee),
@@ -357,8 +368,11 @@ def attachment_download(request, pk, attachment_id):
     row = get_object_or_404(rows(request.scope), pk=pk)
     attachment = get_object_or_404(WorkAttachment, pk=attachment_id, work=row)
     image_types = {'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}
-    image_type = image_types.get(Path(attachment.original_name).suffix.lower()) if request.GET.get('preview') == '1' else None
-    try: response = FileResponse(attachment.file.open('rb'), as_attachment=not bool(image_type), filename=attachment.original_name, content_type=image_type or 'application/octet-stream')
+    preview = request.GET.get('preview') == '1'
+    suffix = Path(attachment.original_name).suffix.lower()
+    preview_type = image_types.get(suffix) if preview else None
+    if preview and suffix == '.pdf': preview_type = 'application/pdf'
+    try: response = FileResponse(attachment.file.open('rb'), as_attachment=not bool(preview_type), filename=attachment.original_name, content_type=preview_type or 'application/octet-stream')
     except FileNotFoundError: raise InvalidRequest('This attachment is unavailable. Contact the administrator.')
     response['X-Content-Type-Options'] = 'nosniff'
     response['Content-Security-Policy'] = "default-src 'none'"

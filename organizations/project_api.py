@@ -65,9 +65,9 @@ def serialize(p, detail=False):
     # Optional project sub-records must never prevent the core detail page from loading.
     try: contacts = list(p.contacts.values('id','role','name','organization_name','mobile','email','address','notes'))
     except Exception: contacts = []
-    try: activities = [{'id': a.pk, 'type': a.activity_type, 'notes': a.notes, 'occurred_at': a.occurred_at.isoformat()} for a in p.activities.all()[:50]]
+    try: activities = [{'id': a.pk, 'type': a.activity_type, 'notes': a.notes, 'recorded_by': a.recorded_by.get_full_name() or a.recorded_by.username if a.recorded_by else 'Former user', 'occurred_at': a.occurred_at.isoformat()} for a in p.activities.select_related('recorded_by').all()[:50]]
     except Exception: activities = []
-    try: history = [{'id': x.pk, 'from_stage': x.from_stage, 'to_stage': x.to_stage, 'reason': x.reason, 'changed_at': x.changed_at.isoformat()} for x in p.stage_changes.all()]
+    try: history = [{'id': x.pk, 'from_stage': x.from_stage, 'to_stage': x.to_stage, 'reason': x.reason, 'changed_by': x.changed_by.get_full_name() or x.changed_by.username if x.changed_by else 'Former user', 'changed_at': x.changed_at.isoformat()} for x in p.stage_changes.select_related('changed_by').all()]
     except Exception: history = []
     data = {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
     if detail:
@@ -339,10 +339,14 @@ def attachment_download(request, pk, attachment_id):
     project = get_object_or_404(rows(request.scope), pk=pk)
     attachment = get_object_or_404(ProjectAttachment, pk=attachment_id, project=project)
     image_types = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}
-    image_type = image_types.get(Path(attachment.original_name).suffix.lower()) if request.GET.get('preview') == '1' else None
+    preview = request.GET.get('preview') == '1'
+    suffix = Path(attachment.original_name).suffix.lower()
+    preview_type = image_types.get(suffix) if preview else None
+    if preview and suffix == '.pdf':
+        preview_type = 'application/pdf'
     try:
-        response = FileResponse(attachment.file.open('rb'), as_attachment=not bool(image_type),
-                                filename=attachment.original_name, content_type=image_type or 'application/octet-stream')
+        response = FileResponse(attachment.file.open('rb'), as_attachment=not bool(preview_type),
+                                filename=attachment.original_name, content_type=preview_type or 'application/octet-stream')
     except FileNotFoundError:
         raise InvalidRequest('This attachment is unavailable. Contact the administrator.')
     response['X-Content-Type-Options'] = 'nosniff'

@@ -11,8 +11,12 @@ from organizations import chat_api
 from organizations import document_api
 from organizations import custom_form_api
 from organizations import report_linking
+from organizations import calendar_api
+from organizations import dashboard_api
 
 backend_patterns = [
+    path('workspace/dashboard/', dashboard_api.dashboard),
+    path('workspace/calendar/events/', calendar_api.events),
     path('workspace/reports/<str:kind>/sources/', report_linking.preview),
     path('workspace/custom-forms/', custom_form_api.form_list),
     path('workspace/custom-forms/<int:pk>/', custom_form_api.form_detail),

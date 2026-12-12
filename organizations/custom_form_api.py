@@ -95,6 +95,7 @@ def target_label(row,target):
     if target=='customer': return f'{row.name} · {row.mobile}'[:300]
     if target=='inquiry': return f'#{row.pk} · {row.customer.name}'[:300]
     if target=='sale': return f'{row.reference} · {row.customer.name}'[:300]
+    if target=='work' and not row.customer_id: return f'{row.title} · Internal task'[:300]
     return f'{row.title if target=="work" else row.name} · {row.customer.name}'[:300]
 
 
@@ -336,9 +337,12 @@ def report(request,pk):
     schema=copy.deepcopy(version.schema)
     for field in schema['fields']:field.update(version.report_settings.get(field['key'],{}))
     rows=submissions(request.scope).filter(form=form,form_version=version)
+    total_submissions=rows.count()
+    authors=[{'id':item['created_by_id'],'name':(' '.join(filter(None,[item['created_by__first_name'],item['created_by__last_name']])) or item['created_by__username'])}
+        for item in rows.exclude(created_by__isnull=True).order_by('created_by__username').values('created_by_id','created_by__first_name','created_by__last_name','created_by__username').distinct()]
     if request.GET.get('branch') not in (None,'','all'): rows=rows.filter(branch_id=integer(request.GET['branch'],'branch'))
     if request.GET.get('record'): rows=rows.filter(target_id=integer(request.GET['record'],'record'))
-    if request.GET.get('author'): rows=rows.filter(created_by_id=integer(request.GET['author'],'author'))
+    if request.GET.get('author') not in (None,'','all'): rows=rows.filter(created_by_id=integer(request.GET['author'],'author'))
     rows=dates(request,rows,'created_at__date')
     search=request.GET.get('search','').strip()[:200]
     if search: rows=rows.filter(Q(target_label__icontains=search)|Q(created_by__username__icontains=search)|Q(answers__text__icontains=search)).distinct()
@@ -363,5 +367,6 @@ def report(request,pk):
             ([item.get(column['key'],'') for column in columns] for item in (serialize(row) for row in rows)))
     response=paginate(request,rows,serialize);content=json.loads(response.content)
     content.update(columns=columns,schema=schema,version=version.pk,version_number=version.number,report_revision=version.report_revision,can_configure=request.scope.owner,
+        authors=authors,summary={'total_submissions':total_submissions,'matching_submissions':content['count']},
         versions=[{'id':v.pk,'number':v.number} for v in form.versions.all()])
     return JsonResponse(content)

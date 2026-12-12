@@ -20,7 +20,7 @@ def work_event(sender, instance, created, raw=False, **kwargs):
     if instance.action == 'submit': recipients = [u for u in recipients if u.pk not in [t.pk for t in team]]
     emit(work.organization, recipients, f'work-event:{instance.pk}', 'work_'+instance.action.lower(),
         f'{labels[instance.action]}: {work.title}',
-        f'{work.customer.name} · {work.branch.name}\nType: {work.work_type} · Status: {work.status}\n'
+        f'{work.customer.name if work.customer_id else "Internal task"} · {work.branch.name}\nType: {work.work_type} · Status: {work.status}\n'
         f'Due: {timezone.localtime(work.due_at).strftime("%d %b %Y %H:%M %Z")}\n{instance.notes}',
         f'/work/{work.pk}', instance.actor_id)
     if instance.action in ('reassign', 'participants'):
