@@ -1,13 +1,15 @@
 """Branch-scoped work execution, issue reassignment, review and visit reporting."""
 import hashlib
 import json
+from datetime import datetime, time, timedelta
 from django import forms
 from django.db import transaction
 from django.db.models import F, Q
 from django.http import JsonResponse, FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from .models import WorkItem, WorkEvent, WorkAttachment, Customer, Inquiry, Project, CustomerActivity, ProjectActivity, ProductCategory
+from django.utils.dateparse import parse_date
+from .models import WorkItem, WorkEvent, WorkAttachment, Customer, Inquiry, Project, CustomerActivity, ProjectActivity, ProductCategory, FollowUp
 from .visit_forms import meeting_data, people_text
 from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, dates, InvalidRequest
 from .workspace_exports import export_response
@@ -210,6 +212,72 @@ def detail(request, pk):
         if action == 'approve': notify_work(row, 'work_approved', f'work:{row.pk}:approved:{row.version}')
         if action == 'submit' and row.activity_id: queue_visit(row.activity)
     return JsonResponse(serialize(row, scope, True))
+
+
+@endpoint(['GET'])
+def calendar(request):
+    scope = request.scope
+    try:
+        start_date = parse_date(request.GET.get('from', ''))
+        end_date = parse_date(request.GET.get('to', ''))
+    except ValueError as error:
+        raise InvalidRequest('Use dates in YYYY-MM-DD format.') from error
+    if not start_date or not end_date:
+        raise InvalidRequest('Choose a start and end date for the calendar.')
+    if end_date < start_date:
+        raise InvalidRequest('Calendar end date must be on or after the start date.')
+    if (end_date - start_date).days > 92:
+        raise InvalidRequest('Calendar ranges cannot exceed 93 days.')
+
+    start_at = timezone.make_aware(datetime.combine(start_date, time.min), timezone.get_current_timezone())
+    end_at = timezone.make_aware(datetime.combine(end_date + timedelta(days=1), time.min), timezone.get_current_timezone())
+    work_items = filtered_branch(
+        request,
+        rows(scope).filter(due_at__gte=start_at, due_at__lt=end_at),
+        'branch_id',
+    )
+    events = []
+    for row in work_items:
+        can_change_schedule = scope.manage_employees and row.status not in ('Approved', 'Cancelled')
+        events.append({
+            'id': f'work-{row.pk}', 'record_type': 'work', 'record_id': row.pk,
+            'title': row.title, 'work_type': row.work_type, 'start': row.due_at.isoformat(),
+            'status': row.status, 'priority': row.priority, 'version': row.version,
+            'customer': {'id': row.customer_id, 'name': row.customer.name, 'mobile': row.customer.mobile},
+            'branch': {'id': row.branch_id, 'name': row.branch.name},
+            'project': {'id': row.project_id, 'name': row.project.name} if row.project else None,
+            'inquiry_id': row.inquiry_id, 'employee': str(row.assigned_employee),
+            'location': row.location, 'notes': row.instructions,
+            'can_reschedule': can_change_schedule, 'can_cancel': can_change_schedule,
+        })
+
+    follow_ups = FollowUp.objects.filter(
+        inquiry__customer__organization=scope.organization,
+        inquiry__branch__in=scope.branches,
+        due_at__gte=start_at,
+        due_at__lt=end_at,
+    ).select_related(
+        'inquiry__customer', 'inquiry__branch', 'inquiry__assigned_employee__user', 'assigned_employee__user',
+        'created_by', 'completed_by', 'cancelled_by',
+    ).prefetch_related('inquiry__assigned_employees__user')
+    follow_ups = filtered_branch(request, follow_ups, 'inquiry__branch_id')
+    from .follow_up_api import serialize as serialize_follow_up
+    for row in follow_ups:
+        item = serialize_follow_up(row, scope)
+        events.append({
+            'id': f'follow-up-{row.pk}', 'record_type': 'follow-up', 'record_id': row.pk,
+            'title': row.action, 'work_type': 'Follow-up', 'start': row.due_at.isoformat(),
+            'status': row.status, 'priority': row.priority, 'version': row.version,
+            'customer': {'id': row.inquiry.customer_id, 'name': row.inquiry.customer.name,
+                         'mobile': row.inquiry.customer.mobile},
+            'branch': {'id': row.inquiry.branch_id, 'name': row.inquiry.branch.name},
+            'project': None, 'inquiry_id': row.inquiry_id,
+            'employee': item['assigned_employee']['name'] if item['assigned_employee'] else 'Unassigned',
+            'location': '', 'notes': row.notes,
+            'can_reschedule': item['can_reschedule'], 'can_cancel': item['can_cancel'],
+        })
+    events.sort(key=lambda item: (item['start'], item['record_type'], item['record_id']))
+    return JsonResponse({'events': events})
 
 
 @endpoint(['GET'])

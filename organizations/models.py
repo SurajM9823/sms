@@ -140,6 +140,10 @@ class Sale(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     request_id = models.UUIDField()
     request_fingerprint = models.CharField(max_length=64, editable=False)
+    is_voided = models.BooleanField(default=False)
+    voided_by = models.ForeignKey('User', null=True, blank=True, on_delete=models.SET_NULL, related_name='voided_sales')
+    voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=1000, blank=True)
 
     class Meta:
         ordering = ['-date', '-pk']
@@ -148,6 +152,35 @@ class Sale(models.Model):
             models.UniqueConstraint(models.functions.Lower('reference'), 'branch', name='unique_branch_sale_reference'),
             models.CheckConstraint(condition=models.Q(amount__gt=0), name='positive_sale_amount'),
         ]
+
+
+class SaleItem(models.Model):
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='items')
+    category = models.ForeignKey(ProductCategory, null=True, blank=True, on_delete=models.SET_NULL, related_name='sale_items')
+    name = models.CharField(max_length=200)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    unit = models.CharField(max_length=30, blank=True)
+
+    class Meta:
+        ordering = ['pk']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gt=0), name='positive_sale_item_quantity'),
+        ]
+
+
+class SaleChange(models.Model):
+    ACTIONS = [('corrected', 'Corrected'), ('voided', 'Voided')]
+
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name='changes')
+    action = models.CharField(max_length=20, choices=ACTIONS)
+    reason = models.CharField(max_length=1000)
+    before_data = models.JSONField(default=dict)
+    after_data = models.JSONField(default=dict)
+    actor = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='sale_changes')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
 
 
 class ProjectType(models.Model):
@@ -423,10 +456,12 @@ class DailyReport(models.Model):
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='daily_reports')
     employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='daily_reports')
     date = models.DateField()
-    work_completed = models.TextField()
+    work_completed = models.TextField(blank=True)
     work_pending = models.TextField(blank=True)
     remarks = models.TextField(blank=True)
     submitted_at = models.DateTimeField(auto_now_add=True)
+    source_mode = models.CharField(max_length=10, default='manual')
+    revision = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ['-date', '-pk']
@@ -437,16 +472,56 @@ class FieldReport(models.Model):
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='field_reports')
     employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='field_reports')
     date = models.DateField()
-    customer_or_org = models.CharField(max_length=200)
-    location = models.CharField(max_length=200)
-    purpose = models.CharField(max_length=200)
-    work_details = models.TextField()
+    customer_or_org = models.CharField(max_length=200, blank=True)
+    location = models.CharField(max_length=200, blank=True)
+    purpose = models.CharField(max_length=200, blank=True)
+    work_details = models.TextField(blank=True)
     outcome = models.TextField(blank=True)
     next_follow_up = models.DateField(null=True, blank=True)
     submitted_at = models.DateTimeField(auto_now_add=True)
+    source_mode = models.CharField(max_length=10, default='manual')
+    revision = models.PositiveIntegerField(default=0)
 
     class Meta:
         ordering = ['-date', '-pk']
+
+
+class ReportEvidence(models.Model):
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT)
+    report_date = models.DateField()
+    daily = models.ForeignKey(DailyReport, null=True, on_delete=models.CASCADE, related_name='evidence')
+    field = models.ForeignKey(FieldReport, null=True, on_delete=models.CASCADE, related_name='evidence')
+    work = models.ForeignKey('WorkItem', null=True, on_delete=models.PROTECT)
+    activity = models.ForeignKey(CustomerActivity, null=True, on_delete=models.PROTECT)
+    recorded_activity = models.ForeignKey(CustomerActivity, null=True, on_delete=models.PROTECT,related_name='+')
+    snapshot = models.JSONField()
+    captured_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['pk']
+        constraints = [
+            models.CheckConstraint(condition=(models.Q(daily__isnull=False,field__isnull=True)|models.Q(daily__isnull=True,field__isnull=False)),name='report_evidence_one_report'),
+            models.CheckConstraint(condition=(models.Q(work__isnull=False,activity__isnull=True)|models.Q(work__isnull=True,activity__isnull=False)),name='report_evidence_one_source'),
+            models.UniqueConstraint(fields=['daily','work'],name='unique_daily_work_evidence'),
+            models.UniqueConstraint(fields=['daily','activity'],name='unique_daily_activity_evidence'),
+            models.UniqueConstraint(fields=['field','work'],name='unique_field_work_evidence'),
+            models.UniqueConstraint(fields=['field','activity'],name='unique_field_activity_evidence'),
+            models.UniqueConstraint(fields=['employee','report_date','work'],condition=models.Q(field__isnull=False),name='unique_employee_field_work_day'),
+            models.UniqueConstraint(fields=['employee','report_date','activity'],condition=models.Q(field__isnull=False),name='unique_employee_field_activity_day'),
+            models.UniqueConstraint(fields=['employee','report_date','recorded_activity'],condition=models.Q(field__isnull=False),name='unique_employee_field_recording'),
+        ]
+
+
+class EmployeeReportRevision(models.Model):
+    daily = models.ForeignKey(DailyReport, null=True, on_delete=models.CASCADE, related_name='history')
+    field = models.ForeignKey(FieldReport, null=True, on_delete=models.CASCADE, related_name='history')
+    data = models.JSONField()
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    reason = models.CharField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['pk']
 
 
 class SmsGateway(models.Model):
@@ -715,6 +790,105 @@ def chat_attachment_path(instance, filename):
     import uuid
     from pathlib import Path
     return f'chat/{instance.message_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class CustomForm(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    name = models.CharField(max_length=150)
+    target = models.CharField(max_length=20, default='general')
+    draft = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=0)
+    published = models.ForeignKey('CustomFormVersion', null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'pk']
+
+
+class CustomFormVersion(models.Model):
+    form = models.ForeignKey(CustomForm, on_delete=models.PROTECT, related_name='versions')
+    number = models.PositiveIntegerField()
+    schema = models.JSONField()
+    report_settings = models.JSONField(default=dict)
+    report_revision = models.PositiveIntegerField(default=0)
+    published_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    published_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-number']
+        constraints = [models.UniqueConstraint(fields=['form', 'number'], name='unique_custom_form_version')]
+
+
+class CustomFormSubmission(models.Model):
+    form = models.ForeignKey(CustomForm, on_delete=models.PROTECT, related_name='submissions')
+    form_version = models.ForeignKey(CustomFormVersion, on_delete=models.PROTECT)
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT)
+    target_type = models.CharField(max_length=20)
+    target_id = models.PositiveBigIntegerField(null=True, blank=True)
+    target_label = models.CharField(max_length=300, blank=True)
+    values = models.JSONField(default=dict)
+    revision = models.PositiveIntegerField(default=0)
+    request_id = models.UUIDField()
+    fingerprint = models.CharField(max_length=64)
+    created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='+')
+    updated_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['form', 'created_by', 'request_id'], name='unique_custom_submission_request')]
+
+
+class CustomFormAnswer(models.Model):
+    submission = models.ForeignKey(CustomFormSubmission, on_delete=models.CASCADE, related_name='answers')
+    key = models.CharField(max_length=50)
+    text = models.TextField(blank=True)
+    number = models.DecimalField(max_digits=24, decimal_places=8, null=True)
+    date = models.DateField(null=True)
+    time = models.TimeField(null=True)
+    datetime = models.DateTimeField(null=True)
+    boolean = models.BooleanField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['submission', 'key'], name='unique_custom_answer')]
+        indexes = [models.Index(fields=['key', 'number'], name='custom_answer_number_idx')]
+
+
+class CustomFormChoice(models.Model):
+    answer = models.ForeignKey(CustomFormAnswer, on_delete=models.CASCADE, related_name='choices')
+    value = models.CharField(max_length=200)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['answer', 'value'], name='unique_custom_answer_choice')]
+
+
+class CustomFormRevision(models.Model):
+    submission = models.ForeignKey(CustomFormSubmission, on_delete=models.PROTECT, related_name='history')
+    values = models.JSONField()
+    reason = models.CharField(max_length=1000, blank=True)
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+def custom_form_file_path(instance, filename):
+    import uuid
+    from pathlib import Path
+    return f'forms/{instance.form_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class CustomFormFile(models.Model):
+    form = models.ForeignKey(CustomForm, on_delete=models.PROTECT)
+    submission = models.ForeignKey(CustomFormSubmission, null=True, on_delete=models.PROTECT, related_name='files')
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT)
+    uploaded_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    file = models.FileField(upload_to=custom_form_file_path)
+    name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=150)
+    size = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class ChatAttachment(models.Model):

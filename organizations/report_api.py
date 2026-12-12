@@ -39,7 +39,7 @@ def bases(scope):
     return {
         'customers': Customer.objects.filter(organization=scope.organization, **branch),
         'inquiries': Inquiry.objects.filter(customer__organization=scope.organization, **branch),
-        'sales': Sale.objects.filter(organization=scope.organization, **branch),
+        'sales': Sale.objects.filter(organization=scope.organization, is_voided=False, **branch),
         'projects': Project.objects.filter(organization=scope.organization, **branch),
         'work': work, 'visits': activity,
         'site-visits': activity.filter(activity_type__in=['Site visit', 'Measurement', 'Meeting']),
@@ -141,9 +141,9 @@ def dataset(request, section, base):
     elif section in ('daily','field'):
         cols(('employee','Employee'),('branch','Branch'),('date','Report date'))
         fields = [('work_completed','Work completed'),('work_pending','Work pending'),('remarks','Remarks')] if section=='daily' else [('customer_or_org','Customer / organization'),('location','Location'),('purpose','Purpose'),('work_details','Work details'),('outcome','Outcome'),('next_follow_up','Next date')]
-        cols(*fields)
-        base = base.select_related('employee__user','branch')
-        def record(r): return {'id':r.pk,'employee':str(r.employee),'branch':r.branch.name,'date':date_string(r.date),**{key:date_string(getattr(r,key)) if key=='next_follow_up' else getattr(r,key) for key,_ in fields},'_url':f'/employees/{section}'}
+        cols(*fields,('source_mode','Entry mode'),('linked_records','Linked records'))
+        base = base.select_related('employee__user','branch').prefetch_related('evidence')
+        def record(r): return {'id':r.pk,'employee':str(r.employee),'branch':r.branch.name,'date':date_string(r.date),**{key:date_string(getattr(r,key)) if key=='next_follow_up' else getattr(r,key) for key,_ in fields},'source_mode':r.source_mode,'linked_records':'\n'.join(f'{link.snapshot["title"]} | {link.snapshot["customer"]} | {link.snapshot["status"]}' for link in r.evidence.all()),'_url':f'/employees/{section}?report={r.pk}&date={r.date}'}
     elif section == 'sms':
         cols(('recipient','Mobile'),('recipient_name','Recipient'),('branch','Branch'),('trigger','Event'),('message','Message'),('status','Status'),('scheduled','Scheduled'),('processed','Processed'),('attempts','Attempts'),('detail','Provider result'))
         base = base.select_related('branch')

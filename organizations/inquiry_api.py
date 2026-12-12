@@ -86,7 +86,7 @@ def inquiry_data(row, scope=None):
 def inquiries_for(scope):
     if not hasattr(scope, 'can_record_sale'):
         scope.can_record_sale = scope.branches.filter(status='Active').exists()
-    totals = Sale.objects.filter(inquiry_id=OuterRef('pk')).values('inquiry_id').annotate(total=Sum('amount'), count=Count('pk'))
+    totals = Sale.objects.filter(inquiry_id=OuterRef('pk'), is_voided=False).values('inquiry_id').annotate(total=Sum('amount'), count=Count('pk'))
     return Inquiry.objects.filter(customer__organization=scope.organization).select_related('customer', 'branch', 'registered_by', 'assigned_employee__user').prefetch_related('assigned_employees__user', 'categories', 'projects').annotate(
         pending_follow_up_count=Count('follow_ups', filter=Q(follow_ups__status='Pending'), distinct=True),
         sales_total=Coalesce(Subquery(totals.values('total')[:1]), Value(Decimal('0.00')), output_field=DecimalField(max_digits=14, decimal_places=2)),

@@ -9,8 +9,19 @@ from organizations import notification_api
 from organizations import performance_api
 from organizations import chat_api
 from organizations import document_api
+from organizations import custom_form_api
+from organizations import report_linking
 
 backend_patterns = [
+    path('workspace/reports/<str:kind>/sources/', report_linking.preview),
+    path('workspace/custom-forms/', custom_form_api.form_list),
+    path('workspace/custom-forms/<int:pk>/', custom_form_api.form_detail),
+    path('workspace/custom-forms/<int:pk>/records/', custom_form_api.record_options),
+    path('workspace/custom-forms/<int:pk>/submissions/', custom_form_api.response_list),
+    path('workspace/custom-forms/<int:pk>/report/', custom_form_api.report),
+    path('workspace/custom-forms/<int:pk>/files/', custom_form_api.upload),
+    path('workspace/custom-form-submissions/<int:pk>/', custom_form_api.response_detail),
+    path('workspace/custom-form-files/<int:pk>/', custom_form_api.download),
     path('workspace/reports/performance/', performance_api.performance),
     path('workspace/notifications/', notification_api.notifications),
     path('workspace/notifications/subscriptions/', notification_api.subscriptions),
@@ -32,6 +43,7 @@ backend_patterns = [
     path('workspace/work/<int:pk>/', work_api.detail),
     path('workspace/work/<int:pk>/attachments/', work_api.attachment_upload),
     path('workspace/work/<int:pk>/attachments/<int:attachment_id>/', work_api.attachment_download),
+    path('workspace/calendar/', work_api.calendar),
     path('workspace/site-visits/', work_api.site_visits),
     path('workspace/sms/rules/', sms_workflow_api.rules),
     path('workspace/sms/policy/', sms_workflow_api.policy),
@@ -42,7 +54,11 @@ backend_patterns = [
     path('workspace/sms/messages/<int:pk>/', sms_workflow_api.message_action),
     path('workspace/crm/overview/', crm_api.overview),
     path('workspace/sales/', sales_api.sales),
+    path('workspace/sales/import/', sales_api.import_sales),
+    path('workspace/sales/import-template/', sales_api.sales_import_template),
     path('workspace/sales/<int:pk>/', sales_api.detail),
+    path('workspace/sales/<int:pk>/correction/', sales_api.correct),
+    path('workspace/sales/<int:pk>/void/', sales_api.void),
     path('workspace/projects/', project_api.projects),
     path('workspace/inquiries/<int:pk>/convert-project/', project_api.convert_inquiry),
     path('workspace/projects/<int:pk>/', project_api.detail),

@@ -108,7 +108,7 @@ def sources(request, start, end, employees):
     org = {'organization': scope.organization}
     def between(rows, field): return rows.filter(**{field+'__gte': start, field+'__lte': end}).distinct()
     inquiries = Inquiry.objects.filter(customer__organization=scope.organization, **branch).filter(team_filter('assigned_employees', 'assigned_employee_id', ids))
-    sales = Sale.objects.filter(**org, **branch).filter(team_filter('employees', 'employee_id', ids))
+    sales = Sale.objects.filter(**org, **branch, is_voided=False).filter(team_filter('employees', 'employee_id', ids))
     work = WorkItem.objects.filter(**org, **branch).filter(team_filter('assigned_employees', 'assigned_employee_id', ids))
     visits = CustomerActivity.objects.filter(customer__organization=scope.organization, activity_type__in=['Site visit', 'Measurement', 'Meeting'], **branch).filter(
         Q(work_item__isnull=True, recorded_by__employee__pk__in=ids) |

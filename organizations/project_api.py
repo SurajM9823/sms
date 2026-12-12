@@ -7,10 +7,11 @@ from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from decimal import Decimal, InvalidOperation
 import hashlib
-import csv, io, zipfile, xml.etree.ElementTree as ET
+import csv, zipfile, xml.etree.ElementTree as ET
 from .models import Project, ProjectType, ProjectStage, Customer, Inquiry, ProjectContact, ProjectActivity, ProjectStageChange, ProjectAttachment, CustomerActivity
 from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, InvalidRequest, dates
 from .workspace_exports import export_response
+from .workspace_imports import tabular_rows
 
 DEFAULT_TYPES = ['Residential', 'Commercial', 'Renovation', 'Other']
 DEFAULT_STAGES = ['Planning', 'Design', 'Measurement', 'Quotation', 'Execution', 'Completed']
@@ -96,40 +97,13 @@ def export_projects(request):
     data=((p.name,p.customer.name,p.customer.mobile,p.project_type.name if p.project_type else '',p.stage.name if p.stage else '',p.status,p.site_address,p.expected_quantity,p.quantity_unit,p.estimated_value,p.currency,p.expected_completion,p.notes) for p in queryset)
     return export_response(request,'Projects',['Project name','Customer','Mobile','Project type','Phase','Status','Site address','Expected quantity','Quantity unit','Estimated value','Currency','Expected completion','Notes'],data)
 
-def _upload_rows(upload):
-    if upload.name.lower().endswith('.csv'):
-        return list(csv.DictReader(io.TextIOWrapper(upload.file, encoding='utf-8-sig')))
-    if not upload.name.lower().endswith(('.xlsx','.xlsm')): raise InvalidRequest('Upload a CSV or Excel (.xlsx) file.')
-    with zipfile.ZipFile(upload) as z:
-        root=ET.fromstring(z.read('xl/worksheets/sheet1.xml')); ns={'m':'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-        shared=[]
-        if 'xl/sharedStrings.xml' in z.namelist():
-            sroot=ET.fromstring(z.read('xl/sharedStrings.xml')); shared=[''.join(x.itertext()) for x in sroot.findall('m:si',ns)]
-        rows=[]
-        for row in root.findall('.//m:row',ns):
-            vals=[]
-            for cell in row.findall('m:c',ns):
-                column = ''.join(ch for ch in cell.get('r','') if ch.isalpha())
-                offset = 0
-                for ch in column: offset = offset * 26 + ord(ch.upper()) - 64
-                if offset:
-                    while len(vals) < offset - 1: vals.append('')
-                value=cell.find('m:v',ns); text='' if value is None else value.text or ''
-                if cell.get('t') == 'inlineStr': text = ''.join(cell.find('m:is',ns).itertext()) if cell.find('m:is',ns) is not None else ''
-                if cell.get('t')=='s' and text.isdigit(): text=shared[int(text)]
-                vals.append(text)
-            rows.append(vals)
-        if not rows: return []
-        headers=[str(x).strip() for x in rows[0]]
-        return [dict(zip(headers, row+['']*len(headers))) for row in rows[1:] if any(str(x).strip() for x in row)]
-
 @endpoint(['POST'])
 @transaction.atomic
 def import_projects(request):
     scope=request.scope; require_project_manager(scope); upload=request.FILES.get('file')
     if not upload: raise InvalidRequest('Choose a CSV or Excel file.')
     seed(scope)
-    try: records=_upload_rows(upload)
+    try: records=tabular_rows(upload)
     except (ValueError, UnicodeError, zipfile.BadZipFile, KeyError, IndexError, csv.Error, ET.ParseError): raise InvalidRequest('The uploaded file is invalid or unreadable.')
     required={'Project name','Customer mobile'}
     if not records: raise InvalidRequest('The file has no project rows.')

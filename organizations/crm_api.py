@@ -35,7 +35,7 @@ def overview(request):
         selected = get_object_or_404(Branch, pk=integer(branch, 'branch'), organization=scope.organization)
     customers = Customer.objects.filter(organization=scope.organization)
     inquiries = Inquiry.objects.filter(customer__organization=scope.organization)
-    sales = Sale.objects.filter(organization=scope.organization)
+    sales = Sale.objects.filter(organization=scope.organization, is_voided=False)
     follow_ups = FollowUp.objects.filter(inquiry__customer__organization=scope.organization)
     activities = CustomerActivity.objects.filter(customer__organization=scope.organization)
     projects = Project.objects.filter(organization=scope.organization)
