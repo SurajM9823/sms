@@ -435,3 +435,117 @@ def file_detail(request, pk):
     document.delete()
     file_field.delete(save=False)
     return JsonResponse({'deleted': True})
+
+
+@endpoint(['POST'])
+def transfer(request):
+    """Copy or move selected documents/folder trees without overwriting files."""
+    from django.core.exceptions import PermissionDenied
+    from django.core.files import File
+    scope = request.scope
+    data = body(request)
+    action = data.get('action')
+    if action not in ('copy', 'move'):
+        raise InvalidRequest('Choose copy or move.')
+    items = data.get('items')
+    if not isinstance(items, list) or not 1 <= len(items) <= 100:
+        raise InvalidRequest('Select between 1 and 100 files or folders.')
+    stored = []
+    try:
+        with transaction.atomic():
+            destination = None
+            if data.get('folder') not in (None, ''):
+                destination = get_object_or_404(_folder_queryset(scope), pk=integer(data['folder'], 'destination folder'))
+                branch = destination.branch
+            else:
+                branch = _selected_branch(scope, data.get('branch'))
+            if branch.status != 'Active':
+                raise InvalidRequest('Choose an active destination branch.')
+            selected_folders, selected_files = {}, {}
+            for item in items:
+                if not isinstance(item, dict) or item.get('kind') not in ('folder', 'file'):
+                    raise InvalidRequest('Choose valid files or folders.')
+                pk = integer(item.get('id'), 'item')
+                if item['kind'] == 'folder':
+                    selected_folders[pk] = get_object_or_404(_folder_queryset(scope), pk=pk)
+                else:
+                    selected_files[pk] = get_object_or_404(_document_queryset(scope), pk=pk)
+            def ancestor_selected(folder):
+                while folder:
+                    if folder.pk in selected_folders:
+                        return True
+                    folder = folder.parent
+                return False
+            if ancestor_selected(destination):
+                raise InvalidRequest('A folder cannot be copied or moved into itself or its subfolders.')
+            roots = [folder for folder in selected_folders.values() if not ancestor_selected(folder.parent)]
+            files = [file for file in selected_files.values() if not ancestor_selected(file.folder)]
+            def require_manage(folder):
+                if not _can_manage(scope, folder.created_by_id):
+                    raise PermissionDenied
+                for file in folder.documents.all():
+                    if not _can_manage(scope, file.uploaded_by_id):
+                        raise PermissionDenied
+                for child in folder.children.all():
+                    require_manage(child)
+            if action == 'move':
+                for folder in roots:
+                    require_manage(folder)
+                for file in files:
+                    if not _can_manage(scope, file.uploaded_by_id):
+                        raise PermissionDenied
+            def unique_name(name, folder, is_folder, exclude=None):
+                query = DocumentFolder.objects.filter(organization=scope.organization, branch=branch, parent=folder) if is_folder else OfficeDocument.objects.filter(organization=scope.organization, branch=branch, folder=folder)
+                field = 'name' if is_folder else 'original_name'
+                if exclude:
+                    query = query.exclude(pk=exclude)
+                candidate, index = name, 1
+                maximum = 120 if is_folder else 255
+                while query.filter(**{field+'__iexact': candidate}).exists():
+                    if action == 'move':
+                        raise InvalidRequest('A file or folder named '+name+' already exists at the destination. Rename it first.')
+                    suffix = '' if is_folder else Path(name).suffix
+                    stem = name if is_folder else name[:-len(suffix)] if suffix else name
+                    ending = ' (copy'+(' '+str(index) if index > 1 else '')+')'+suffix
+                    candidate = stem[:maximum-len(ending)]+ending
+                    index += 1
+                return candidate
+            def transfer_file(source, folder):
+                if action == 'move' and source.folder_id == (folder.pk if folder else None) and source.branch_id == branch.pk:
+                    return
+                name = unique_name(source.original_name, folder, False, source.pk if action == 'move' else None)
+                if action == 'move':
+                    source.folder, source.branch, source.original_name = folder, branch, name
+                    source.save(update_fields=['folder', 'branch', 'original_name'])
+                else:
+                    copied = OfficeDocument(organization=scope.organization, branch=branch, folder=folder, original_name=name,
+                        category=source.category, content_type=source.content_type, size=source.size, sha256=source.sha256, uploaded_by=request.user)
+                    with source.file.open('rb') as original:
+                        copied.file.save(name, File(original), save=False)
+                    stored.append(copied.file)
+                    copied.save()
+            def transfer_folder(source, parent, customer, project):
+                children, contents = list(source.children.all()), list(source.documents.all())
+                name = unique_name(source.name, parent, True, source.pk if action == 'move' else None)
+                if action == 'copy':
+                    target = DocumentFolder.objects.create(organization=scope.organization, branch=branch, parent=parent,
+                        customer=customer, project=project, name=name, created_by=request.user)
+                else:
+                    target = source
+                    target.parent, target.branch, target.customer, target.project, target.name = parent, branch, customer, project, name
+                    target.save(update_fields=['parent', 'branch', 'customer', 'project', 'name', 'updated_at'])
+                for file in contents:
+                    transfer_file(file, target)
+                for child in children:
+                    transfer_folder(child, target, customer, project)
+            for folder in roots:
+                customer = destination.customer if destination else folder.customer if folder.branch_id == branch.pk else None
+                project = destination.project if destination else folder.project if folder.branch_id == branch.pk else None
+                transfer_folder(folder, destination, customer, project)
+            for file in files:
+                transfer_file(file, destination)
+    except Exception:
+        for file in stored:
+            file.delete(save=False)
+        raise
+    return JsonResponse({'action': action, 'count': len(roots)+len(files)})

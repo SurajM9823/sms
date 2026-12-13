@@ -554,7 +554,7 @@ class SmsTestAttempt(models.Model):
 
 
 class WorkItem(models.Model):
-    TYPES = [(v, v) for v in ['Site visit', 'Measurement', 'Meeting', 'Quotation', 'Project issue', 'Office task', 'Other']]
+    TYPES = [(v, v) for v in ['Site visit', 'Measurement', 'Meeting', 'Quotation', 'Project issue', 'Office task', 'General work', 'Calendar event', 'Other']]
     STATUSES = [(v, v) for v in ['Assigned', 'In Progress', 'Submitted', 'Approved', 'Returned', 'Cancelled']]
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
     branch = models.ForeignKey(Branch, on_delete=models.PROTECT)

@@ -30,6 +30,7 @@ backend_patterns = [
     path('workspace/notifications/', notification_api.notifications),
     path('workspace/notifications/subscriptions/', notification_api.subscriptions),
     path('workspace/notifications/test/', notification_api.test_notification),
+    path('workspace/documents/transfer/', document_api.transfer),
     path('workspace/documents/catalog/', document_api.catalog),
     path('workspace/documents/', document_api.documents),
     path('workspace/documents/files/', document_api.upload_files),
