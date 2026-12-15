@@ -62,3 +62,16 @@ class SessionApiTests(TestCase):
         self.user.is_active = False
         self.user.save()
         self.assertEqual(self.client.get('/api/auth/me/').status_code, 401)
+
+    def test_lowercase_active_branch_status_allows_login_and_rejects_inactive(self):
+        self.branch.status = 'active'
+        self.branch.save(update_fields=['status'])
+        resp = self.login()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()['user']['username'], 'employee')
+        self.assertEqual(self.client.get('/api/auth/me/').status_code, 200)
+
+        self.branch.status = 'Inactive'
+        self.branch.save(update_fields=['status'])
+        self.assertEqual(self.client.get('/api/auth/me/').status_code, 401)
+        self.assertEqual(self.login().status_code, 401)

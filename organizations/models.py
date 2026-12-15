@@ -1,3 +1,5 @@
+import uuid
+from decimal import Decimal
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.utils import timezone
@@ -920,6 +922,7 @@ class ChatAttachment(models.Model):
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
 
+<<<<<<< HEAD
 class InventoryProduct(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
     category = models.ForeignKey(ProductCategory, null=True, blank=True, on_delete=models.PROTECT, related_name='inventory_products')
@@ -961,3 +964,588 @@ class StockMovement(models.Model):
     class Meta:
         ordering = ['-created_at','-pk']
         constraints = [models.UniqueConstraint(fields=['branch','request_id'],name='inventory_adjustment_request'),models.UniqueConstraint(fields=['sale','sale_version','product'],name='inventory_sale_version_product')]
+=======
+WEEKDAY_CODES = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+
+
+class WorkSchedule(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='work_schedules')
+    branch = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.CASCADE, related_name='work_schedules')
+    weekly_off_days = models.JSONField(default=list, blank=True)
+    daily_report_deadline_enabled = models.BooleanField(default=True)
+    daily_report_deadline_time = models.CharField(max_length=5, default='18:00')
+    auto_birthday_sms_time = models.CharField(max_length=5, default='09:00')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='updated_work_schedules')
+
+    class Meta:
+        ordering = ['branch_id', 'pk']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization'],
+                condition=models.Q(branch__isnull=True),
+                name='unique_org_default_work_schedule',
+            ),
+            models.UniqueConstraint(
+                fields=['organization', 'branch'],
+                condition=models.Q(branch__isnull=False),
+                name='unique_branch_work_schedule',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.branch_id and self.organization_id and self.branch.organization_id != self.organization_id:
+            raise ValidationError({'branch': 'Choose a branch in your organization.'})
+        if not isinstance(self.weekly_off_days, list):
+            raise ValidationError({'weekly_off_days': 'Weekly off days must be a list.'})
+        invalid = [day for day in self.weekly_off_days if not isinstance(day, str) or day not in WEEKDAY_CODES]
+        if invalid:
+            raise ValidationError({'weekly_off_days': 'Use canonical weekday codes: mon, tue, wed, thu, fri, sat, sun.'})
+        seen = set(self.weekly_off_days)
+        self.weekly_off_days = [day for day in WEEKDAY_CODES if day in seen]
+
+    def __str__(self):
+        target = self.branch.name if self.branch_id else 'Organization default'
+        return f'{self.organization} — {target}'
+
+
+class Holiday(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='holidays')
+    branch = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.CASCADE, related_name='holidays')
+    date = models.DateField(db_index=True)
+    name = models.CharField(max_length=150)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_holidays')
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='updated_holidays')
+
+    class Meta:
+        ordering = ['date', 'branch_id', 'pk']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'date'],
+                condition=models.Q(branch__isnull=True),
+                name='unique_org_holiday_date',
+            ),
+            models.UniqueConstraint(
+                fields=['organization', 'branch', 'date'],
+                condition=models.Q(branch__isnull=False),
+                name='unique_branch_holiday_date',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.branch_id and self.organization_id and self.branch.organization_id != self.organization_id:
+            raise ValidationError({'branch': 'Choose a branch in your organization.'})
+        if isinstance(self.name, str):
+            self.name = self.name.strip()
+        if not self.name:
+            raise ValidationError({'name': 'Holiday name is required.'})
+
+    def __str__(self):
+        scope_label = self.branch.name if self.branch_id else 'All branches'
+        return f'{self.date} — {self.name} ({scope_label})'
+
+
+class LeaveType(models.Model):
+    ALLOCATION_MODES = [
+        ('opening', 'Opening annual allocation'),
+        ('monthly_accrual', 'Monthly accrual'),
+    ]
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_types')
+    name = models.CharField(max_length=100)
+    code = models.CharField(max_length=30)
+    description = models.TextField(max_length=500, blank=True)
+    is_paid = models.BooleanField(default=True)
+    allocation_mode = models.CharField(max_length=20, choices=ALLOCATION_MODES, default='opening')
+    annual_quota = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    monthly_accrual_rate = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    prorate_on_join = models.BooleanField(default=True)
+    prorate_on_exit = models.BooleanField(default=False)
+    probation_days = models.PositiveSmallIntegerField(default=0)
+    allow_during_probation = models.BooleanField(default=True)
+    carry_forward_limit = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    carry_forward_expiry_months = models.PositiveSmallIntegerField(null=True, blank=True)
+    allow_negative_balance = models.BooleanField(default=False)
+    max_negative_balance = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    advance_notice_days = models.PositiveSmallIntegerField(default=0)
+    max_consecutive_days = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    requires_attachment = models.BooleanField(default=False)
+    attachment_required_after_days = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    allow_half_day = models.BooleanField(default=True)
+    count_intervening_non_working_days = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_leave_types')
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='updated_leave_types')
+
+    class Meta:
+        ordering = ['name', 'pk']
+        constraints = [
+            models.UniqueConstraint(models.functions.Lower('name'), 'organization', name='unique_leave_type_name_per_org'),
+            models.UniqueConstraint(models.functions.Lower('code'), 'organization', name='unique_leave_type_code_per_org'),
+            models.CheckConstraint(condition=models.Q(annual_quota__gte=0), name='leave_type_annual_quota_non_negative'),
+            models.CheckConstraint(condition=models.Q(carry_forward_limit__gte=0), name='leave_type_carry_forward_non_negative'),
+            models.CheckConstraint(condition=models.Q(max_negative_balance__gte=0), name='leave_type_max_negative_non_negative'),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if isinstance(self.name, str):
+            self.name = self.name.strip()
+        if isinstance(self.code, str):
+            self.code = self.code.strip().upper()
+        if not self.name:
+            raise ValidationError({'name': 'Leave type name is required.'})
+        if not self.code:
+            raise ValidationError({'code': 'Leave type code is required.'})
+        if self.annual_quota is not None and self.annual_quota < 0:
+            raise ValidationError({'annual_quota': 'Annual quota cannot be negative.'})
+        if self.monthly_accrual_rate is not None and self.monthly_accrual_rate < 0:
+            raise ValidationError({'monthly_accrual_rate': 'Monthly accrual rate cannot be negative.'})
+        if self.carry_forward_limit is not None and self.carry_forward_limit < 0:
+            raise ValidationError({'carry_forward_limit': 'Carry-forward limit cannot be negative.'})
+        if self.max_negative_balance is not None and self.max_negative_balance < 0:
+            raise ValidationError({'max_negative_balance': 'Negative balance limit cannot be negative.'})
+        if self.max_consecutive_days is not None and self.max_consecutive_days <= 0:
+            raise ValidationError({'max_consecutive_days': 'Maximum consecutive days must be greater than zero.'})
+        if self.attachment_required_after_days is not None and self.attachment_required_after_days < 0:
+            raise ValidationError({'attachment_required_after_days': 'Attachment day threshold cannot be negative.'})
+
+    def __str__(self):
+        return f'{self.name} ({self.code})'
+
+
+class LeavePolicyAssignment(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_policy_assignments')
+    leave_type = models.ForeignKey(LeaveType, null=True, blank=True, on_delete=models.CASCADE, related_name='assignments')
+    branch = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.CASCADE, related_name='leave_policy_assignments')
+    employee = models.ForeignKey(Employee, null=True, blank=True, on_delete=models.CASCADE, related_name='leave_policy_assignments')
+    effective_from = models.DateField(null=True, blank=True)
+    effective_to = models.DateField(null=True, blank=True)
+
+    annual_quota_override = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    allocation_mode_override = models.CharField(max_length=20, choices=LeaveType.ALLOCATION_MODES, blank=True)
+    monthly_accrual_rate_override = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    prorate_on_join_override = models.BooleanField(null=True, blank=True)
+    prorate_on_exit_override = models.BooleanField(null=True, blank=True)
+    probation_days_override = models.PositiveSmallIntegerField(null=True, blank=True)
+    allow_during_probation_override = models.BooleanField(null=True, blank=True)
+    carry_forward_limit_override = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    carry_forward_expiry_months_override = models.PositiveSmallIntegerField(null=True, blank=True)
+    allow_negative_balance_override = models.BooleanField(null=True, blank=True)
+    max_negative_balance_override = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    advance_notice_days_override = models.PositiveSmallIntegerField(null=True, blank=True)
+    max_consecutive_days_override = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    requires_attachment_override = models.BooleanField(null=True, blank=True)
+    attachment_required_after_days_override = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    allow_half_day_override = models.BooleanField(null=True, blank=True)
+    count_intervening_non_working_days_override = models.BooleanField(null=True, blank=True)
+    weekly_off_days_override = models.JSONField(null=True, blank=True)
+
+    primary_approver = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='primary_leave_approvals')
+    alternative_approver = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='alternative_leave_approvals')
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_leave_assignments')
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='updated_leave_assignments')
+
+    class Meta:
+        ordering = ['branch_id', 'employee_id', 'leave_type_id', 'pk']
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    (models.Q(branch__isnull=False) & models.Q(employee__isnull=True))
+                    | (models.Q(branch__isnull=True) & models.Q(employee__isnull=False))
+                ),
+                name='leave_assignment_single_target_scope',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        has_branch = self.branch_id is not None
+        has_employee = self.employee_id is not None
+        if has_branch == has_employee:
+            raise ValidationError('Choose either a branch or an employee for a policy assignment.')
+        if has_branch and self.organization_id and self.branch.organization_id != self.organization_id:
+            raise ValidationError({'branch': 'Choose a branch in your organization.'})
+        if has_employee and self.organization_id and self.employee.user.branch.organization_id != self.organization_id:
+            raise ValidationError({'employee': 'Choose an employee in your organization.'})
+        if self.leave_type_id and self.organization_id and self.leave_type.organization_id != self.organization_id:
+            raise ValidationError({'leave_type': 'Choose a leave type in your organization.'})
+        if self.effective_from and self.effective_to and self.effective_from > self.effective_to:
+            raise ValidationError({'effective_to': 'Effective end date must be on or after the start date.'})
+        if self.weekly_off_days_override is not None:
+            if not isinstance(self.weekly_off_days_override, list):
+                raise ValidationError({'weekly_off_days_override': 'Weekly off days override must be a list.'})
+            invalid = [d for d in self.weekly_off_days_override if not isinstance(d, str) or d not in WEEKDAY_CODES]
+            if invalid:
+                raise ValidationError({'weekly_off_days_override': 'Use canonical weekday codes: mon, tue, wed, thu, fri, sat, sun.'})
+            seen = set(self.weekly_off_days_override)
+            self.weekly_off_days_override = [d for d in WEEKDAY_CODES if d in seen]
+
+        for field_name in ('annual_quota_override', 'monthly_accrual_rate_override', 'carry_forward_limit_override', 'max_negative_balance_override', 'attachment_required_after_days_override'):
+            val = getattr(self, field_name)
+            if val is not None and val < 0:
+                raise ValidationError({field_name: 'Value cannot be negative.'})
+        if self.max_consecutive_days_override is not None and self.max_consecutive_days_override <= 0:
+            raise ValidationError({'max_consecutive_days_override': 'Maximum consecutive days must be greater than zero.'})
+
+        for approver_field in ('primary_approver', 'alternative_approver'):
+            approver = getattr(self, approver_field)
+            if approver is not None:
+                in_org = (
+                    (self.organization_id and approver.pk == self.organization.owner_id and approver.is_organization_user)
+                    or (approver.branch_id and approver.branch.organization_id == self.organization_id)
+                )
+                if not in_org:
+                    raise ValidationError({approver_field: 'Approver must belong to your organization.'})
+                if not approver.is_active:
+                    raise ValidationError({approver_field: 'Choose an active user account as approver.'})
+                if has_employee and approver.pk == self.employee.user_id:
+                    raise ValidationError({approver_field: 'An employee cannot be assigned as their own leave approver.'})
+
+        if self.primary_approver_id and self.alternative_approver_id and self.primary_approver_id == self.alternative_approver_id:
+            raise ValidationError({'alternative_approver': 'Alternative approver must differ from the primary approver.'})
+
+    def __str__(self):
+        target = self.branch.name if self.branch_id else str(self.employee)
+        lt = self.leave_type.name if self.leave_type_id else 'All leave types'
+        return f'{target} — {lt}'
+
+
+class LeaveBalance(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_balances')
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='leave_balances')
+    leave_type = models.ForeignKey(LeaveType, on_delete=models.CASCADE, related_name='balances')
+    leave_year = models.PositiveIntegerField()
+
+    opening_balance = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    accrued = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    used = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    pending = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    adjusted = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    carried_forward = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    expired = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+
+    version = models.PositiveIntegerField(default=1)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-leave_year', 'employee__user__first_name', 'leave_type__name', 'pk']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'employee', 'leave_type', 'leave_year'],
+                name='unique_leave_balance_per_year',
+            ),
+            models.CheckConstraint(condition=models.Q(opening_balance__gte=0), name='leave_balance_opening_non_negative'),
+            models.CheckConstraint(condition=models.Q(accrued__gte=0), name='leave_balance_accrued_non_negative'),
+            models.CheckConstraint(condition=models.Q(used__gte=0), name='leave_balance_used_non_negative'),
+            models.CheckConstraint(condition=models.Q(pending__gte=0), name='leave_balance_pending_non_negative'),
+            models.CheckConstraint(condition=models.Q(carried_forward__gte=0), name='leave_balance_carry_forward_non_negative'),
+            models.CheckConstraint(condition=models.Q(expired__gte=0), name='leave_balance_expired_non_negative'),
+        ]
+
+    @property
+    def available_balance(self):
+        return (
+            self.opening_balance
+            + self.accrued
+            + self.carried_forward
+            + self.adjusted
+            - self.used
+            - self.pending
+            - self.expired
+        ).quantize(Decimal('0.01'))
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.leave_year is not None and (self.leave_year < 2000 or self.leave_year > 2100):
+            raise ValidationError({'leave_year': 'Leave year must be between 2000 and 2100.'})
+        if self.employee_id and self.organization_id and self.employee.user.branch.organization_id != self.organization_id:
+            raise ValidationError({'employee': 'Employee must belong to the same organization.'})
+        if self.leave_type_id and self.organization_id and self.leave_type.organization_id != self.organization_id:
+            raise ValidationError({'leave_type': 'Leave type must belong to the same organization.'})
+
+    def __str__(self):
+        return f'{self.employee} — {self.leave_type.code} ({self.leave_year}): {self.available_balance}'
+
+
+class ImmutableLeaveLedgerQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        from django.core.exceptions import ValidationError
+        raise ValidationError('Leave ledger entries are immutable and cannot be updated.')
+
+    def delete(self):
+        from django.core.exceptions import ValidationError
+        raise ValidationError('Leave ledger entries are immutable and cannot be deleted.')
+
+
+class ImmutableLeaveLedgerManager(models.Manager):
+    def get_queryset(self):
+        return ImmutableLeaveLedgerQuerySet(self.model, using=self._db)
+
+
+class LeaveLedgerEntry(models.Model):
+    TRANSACTION_TYPES = [
+        ('opening', 'Opening Allocation'),
+        ('accrual', 'Monthly Accrual'),
+        ('adjustment', 'Manual Adjustment'),
+        ('approved_usage', 'Approved Leave Usage'),
+        ('cancellation_reversal', 'Cancellation Reversal'),
+        ('carry_forward', 'Carry Forward'),
+        ('expiry', 'Carry-Forward Expiry'),
+        ('historical_entry', 'Historical Leave Entry'),
+    ]
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_ledger_entries')
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='leave_ledger_entries')
+    leave_type = models.ForeignKey(LeaveType, on_delete=models.CASCADE, related_name='ledger_entries')
+    leave_year = models.PositiveIntegerField()
+
+    transaction_type = models.CharField(max_length=30, choices=TRANSACTION_TYPES)
+    amount = models.DecimalField(max_digits=7, decimal_places=2)
+    balance_after = models.DecimalField(max_digits=7, decimal_places=2)
+    reference_code = models.CharField(max_length=80, blank=True)
+
+    is_historical = models.BooleanField(default=False)
+    historical_start_date = models.DateField(null=True, blank=True)
+    historical_end_date = models.DateField(null=True, blank=True)
+
+    reason = models.TextField(max_length=1000)
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_leave_ledger_entries')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = ImmutableLeaveLedgerManager()
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organization', 'employee', 'leave_type', 'leave_year', 'transaction_type', 'reference_code'],
+                condition=models.Q(transaction_type__in=['opening', 'accrual']) & ~models.Q(reference_code=''),
+                name='unique_leave_period_allocation_entry',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if isinstance(self.reason, str):
+            self.reason = self.reason.strip()
+        if not self.reason:
+            raise ValidationError({'reason': 'Reason is required for every leave ledger transaction.'})
+        if self.employee_id and self.organization_id and self.employee.user.branch.organization_id != self.organization_id:
+            raise ValidationError({'employee': 'Employee must belong to the same organization.'})
+        if self.leave_type_id and self.organization_id and self.leave_type.organization_id != self.organization_id:
+            raise ValidationError({'leave_type': 'Leave type must belong to the same organization.'})
+        if self.is_historical:
+            if not self.historical_start_date or not self.historical_end_date:
+                raise ValidationError('Historical start and end dates are required for historical leave entries.')
+            if self.historical_start_date > self.historical_end_date:
+                raise ValidationError({'historical_end_date': 'Historical end date must be on or after start date.'})
+
+    def save(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        if self.pk is not None and not self._state.adding:
+            raise ValidationError('Leave ledger entries are immutable and cannot be modified.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        raise ValidationError('Leave ledger entries are immutable and cannot be deleted.')
+
+    def __str__(self):
+        return f'{self.employee} {self.leave_type.code} {self.transaction_type} {self.amount:+} -> {self.balance_after}'
+
+
+def leave_attachment_path(instance, filename):
+    from pathlib import Path
+    return f'leave/{instance.organization_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}'
+
+
+class LeaveRequest(models.Model):
+    DURATION_TYPES = [
+        ('full_day', 'Full Day'),
+        ('half_day', 'Half Day'),
+    ]
+    HALF_DAY_SESSIONS = [
+        ('morning', 'Morning'),
+        ('afternoon', 'Afternoon'),
+    ]
+    STATUSES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('returned', 'Returned'),
+        ('cancellation_requested', 'Cancellation Requested'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_requests')
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='leave_requests')
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, related_name='leave_requests')
+    leave_type = models.ForeignKey(LeaveType, on_delete=models.PROTECT, related_name='leave_requests')
+
+    start_date = models.DateField()
+    end_date = models.DateField()
+    duration_type = models.CharField(max_length=12, choices=DURATION_TYPES, default='full_day')
+    half_day_session = models.CharField(max_length=12, choices=HALF_DAY_SESSIONS, blank=True)
+
+    calculated_days = models.DecimalField(max_digits=7, decimal_places=2)
+    working_days_count = models.DecimalField(max_digits=7, decimal_places=2, default=Decimal('0.00'))
+    excluded_holidays_count = models.PositiveIntegerField(default=0)
+    excluded_weekly_offs_count = models.PositiveIntegerField(default=0)
+
+    reason = models.TextField(max_length=2000)
+    status = models.CharField(max_length=24, choices=STATUSES, default='pending')
+
+    # Frozen policy rules and day-by-day breakdown snapshot captured at submission/approval;
+    # subsequent policy edits never rewrite historical approved leave calculations, and finalized
+    # payroll periods are never silently altered by leave cancellations or reversals.
+    policy_snapshot = models.JSONField(default=dict)
+
+    assigned_approver = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='assigned_leave_requests')
+    delegated_approver = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='delegated_leave_requests')
+    reviewed_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='reviewed_leave_requests')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    decision_reason = models.TextField(max_length=2000, blank=True)
+
+    is_payroll_finalized = models.BooleanField(default=False)
+    payroll_finalized_at = models.DateTimeField(null=True, blank=True)
+    payroll_finalized_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='finalized_leave_requests',
+    )
+    payroll_lock_note = models.TextField(max_length=2000, blank=True)
+
+    request_id = models.UUIDField(default=uuid.uuid4)
+    version = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [
+            models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_leave_request_id_per_org'),
+            models.CheckConstraint(condition=models.Q(calculated_days__gt=0), name='leave_request_calculated_days_positive'),
+            models.CheckConstraint(condition=models.Q(start_date__lte=models.F('end_date')), name='leave_request_valid_date_range'),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if isinstance(self.reason, str):
+            self.reason = self.reason.strip()
+        if not self.reason:
+            raise ValidationError({'reason': 'Reason is required for a leave request.'})
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValidationError({'end_date': 'End date must be on or after start date.'})
+        if self.duration_type == 'half_day':
+            if self.start_date and self.end_date and self.start_date != self.end_date:
+                raise ValidationError({'end_date': 'Half-day leave must start and end on the same date.'})
+            if self.half_day_session not in ('morning', 'afternoon'):
+                raise ValidationError({'half_day_session': 'Select Morning or Afternoon session for half-day leave.'})
+        else:
+            self.half_day_session = ''
+        if self.employee_id and self.organization_id and self.employee.user.branch.organization_id != self.organization_id:
+            raise ValidationError({'employee': 'Employee must belong to the same organization.'})
+        if self.leave_type_id and self.organization_id and self.leave_type.organization_id != self.organization_id:
+            raise ValidationError({'leave_type': 'Leave type must belong to the same organization.'})
+        if self.employee_id:
+            if self.assigned_approver_id == self.employee.user_id:
+                raise ValidationError({'assigned_approver': 'Self-approval is not permitted.'})
+            if self.delegated_approver_id == self.employee.user_id:
+                raise ValidationError({'delegated_approver': 'Self-approval delegation is not permitted.'})
+
+    def __str__(self):
+        return f'{self.employee} · {self.leave_type.code} ({self.start_date}..{self.end_date}) [{self.status}]'
+
+
+class LeaveAttachment(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_attachments')
+    leave_request = models.ForeignKey(LeaveRequest, on_delete=models.CASCADE, related_name='attachments')
+    file = models.FileField(upload_to=leave_attachment_path)
+    original_name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=120, blank=True)
+    file_size = models.PositiveBigIntegerField(default=0)
+    sha256 = models.CharField(max_length=64, blank=True)
+    uploaded_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='uploaded_leave_attachments')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'pk']
+
+    def __str__(self):
+        return f'{self.original_name} ({self.leave_request_id})'
+
+
+class ImmutableLeaveEventQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        from django.core.exceptions import ValidationError
+        raise ValidationError('Leave events are immutable and cannot be updated.')
+
+    def delete(self):
+        from django.core.exceptions import ValidationError
+        raise ValidationError('Leave events are immutable and cannot be deleted.')
+
+
+class ImmutableLeaveEventManager(models.Manager):
+    def get_queryset(self):
+        return ImmutableLeaveEventQuerySet(self.model, using=self._db)
+
+
+class LeaveEvent(models.Model):
+    ACTIONS = [(v, v) for v in [
+        'submitted',
+        'resubmitted',
+        'approved',
+        'rejected',
+        'returned',
+        'withdrawn',
+        'cancellation_requested',
+        'cancellation_approved',
+        'cancellation_rejected',
+        'delegated',
+        'payroll_finalized',
+        'payroll_correction',
+    ]]
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='leave_events')
+    leave_request = models.ForeignKey(LeaveRequest, on_delete=models.CASCADE, related_name='events')
+    actor = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='leave_events')
+    action = models.CharField(max_length=32, choices=ACTIONS)
+    from_status = models.CharField(max_length=24, blank=True)
+    to_status = models.CharField(max_length=24)
+    reason = models.TextField(max_length=2000, blank=True)
+    metadata = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = ImmutableLeaveEventManager()
+
+    class Meta:
+        ordering = ['created_at', 'pk']
+
+    def save(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        if self.pk is not None and not self._state.adding:
+            raise ValidationError('Leave events are immutable and cannot be modified.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        raise ValidationError('Leave events are immutable and cannot be deleted.')
+
+    def __str__(self):
+        return f'Leave #{self.leave_request_id}: {self.action} ({self.from_status} -> {self.to_status})'
+>>>>>>> 281efcaa18f47aaea4915884fb81538f60cde593

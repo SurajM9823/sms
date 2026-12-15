@@ -9,10 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 class ProductionSettingsTests(SimpleTestCase):
     def run_settings(self, **overrides):
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith('DJANGO_') and key not in ('DATABASE_URL', 'SQLITE_DB_PATH')}
+               if not key.startswith('DJANGO_') and key not in ('DATABASE_URL', 'SQLITE_DB_PATH', 'REDIS_URL')}
         env.update(DJANGO_ENV_FILE=str(ROOT / '.nonexistent-test-env'), DJANGO_DEBUG='0',
                    DJANGO_SECRET_KEY='test-only-abcdef0123456789-' * 4,
                    DJANGO_ALLOWED_HOSTS='sms.startupghar.com',
+                   REDIS_URL='redis://127.0.0.1:6379/0',
                    DATABASE_URL='postgresql://sms:password@127.0.0.1:5432/sms')
         env.update(overrides)
         return subprocess.run([sys.executable, '-c',

@@ -92,6 +92,8 @@ class WorkForm(forms.ModelForm):
             customer = data['customer'] = project.customer
         if not customer and inquiry:
             customer = data['customer'] = inquiry.customer
+        if data.get('work_type') == 'Project issue' and not project:
+            self.add_error('project', 'Choose a project for a project issue.')
         if project and customer and project.customer_id != customer.pk: self.add_error('project', 'Project must belong to the selected customer.')
         if project and branch and project.branch_id != branch.pk: self.add_error('project', 'Project must belong to the selected branch.')
         if inquiry and customer and inquiry.customer_id != customer.pk: self.add_error('inquiry', 'Inquiry must belong to the selected customer.')

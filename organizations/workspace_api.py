@@ -56,7 +56,7 @@ class Scope:
         self.organization = owned if self.owner else (user.branch.organization if user.branch_id else None)
         if not self.organization:
             raise PermissionDenied
-        if not self.owner and user.branch.status != 'Active':
+        if not self.owner and (user.branch.status or '').lower() != 'active':
             raise PermissionDenied
         self.branches = Branch.objects.filter(organization=self.organization)
         if not self.owner:
@@ -452,10 +452,19 @@ def missing_reports(request):
         day = date.fromisoformat(request.GET.get('date', timezone.localdate().isoformat()))
     except ValueError:
         raise InvalidRequest('Use a date in YYYY-MM-DD format.')
-    queryset = request.scope.employees.filter(user__is_active=True, daily_report_required=True).filter(Q(joined_on__isnull=True) | Q(joined_on__lte=day)).exclude(pk__in=DailyReport.objects.filter(date=day, branch_id=F('employee__user__branch_id')).values('employee_id')).order_by('user__first_name', 'pk')
+    from .leave_requests import approved_full_day_leave_employee_ids
+    from .schedule_api import non_working_branch_ids_for_day
+    queryset = request.scope.employees.filter(user__is_active=True, daily_report_required=True).filter(Q(joined_on__isnull=True) | Q(joined_on__lte=day)).exclude(pk__in=DailyReport.objects.filter(date=day, branch_id=F('employee__user__branch_id')).values('employee_id')).exclude(pk__in=approved_full_day_leave_employee_ids(request.scope.organization, day)).order_by('user__first_name', 'pk')
     queryset = filtered_branch(request, queryset, 'user__branch_id')
     if request.GET.get('employee') and request.GET['employee'] != 'all':
         queryset = queryset.filter(pk=integer(request.GET['employee'], 'employee'))
+    off_branches = non_working_branch_ids_for_day(
+        request.scope.organization,
+        queryset.values_list('user__branch_id', flat=True).distinct(),
+        day,
+    )
+    if off_branches:
+        queryset = queryset.exclude(user__branch_id__in=off_branches)
     if request.GET.get('format') in ('csv', 'xlsx', 'print'):
         return export_response(request, 'Missing Daily Reports', ['Employee', 'Branch', 'Date'], ([row.user.get_full_name() or row.user.username, row.user.branch.name, day] for row in queryset))
     return paginate(request, queryset, lambda row: {'id': row.pk, 'employee_name': row.user.get_full_name() or row.user.username, 'branch_name': row.user.branch.name, 'date': day})

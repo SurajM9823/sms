@@ -42,7 +42,7 @@ def sign_in(request):
     except (ValueError, UnicodeDecodeError):
         return JsonResponse({'error': 'Provide a JSON username and password.'}, status=400)
     user = authenticate(request, username=data['username'], password=data['password'])
-    if user is None or (user.branch_id and user.branch.status != 'Active' and not Organization.objects.filter(owner=user).exists()):
+    if user is None or (user.branch_id and (user.branch.status or '').lower() != 'active' and not Organization.objects.filter(owner=user).exists()):
         return JsonResponse({'error': 'Invalid username or password.'}, status=401)
     login(request, user)
     return JsonResponse(payload(user))
@@ -51,7 +51,7 @@ def sign_in(request):
 @never_cache
 @require_GET
 def me(request):
-    if not request.user.is_authenticated or (request.user.branch_id and request.user.branch.status != 'Active' and not Organization.objects.filter(owner=request.user).exists()):
+    if not request.user.is_authenticated or (request.user.branch_id and (request.user.branch.status or '').lower() != 'active' and not Organization.objects.filter(owner=request.user).exists()):
         return JsonResponse({'error': 'Authentication required.'}, status=401)
     return JsonResponse(payload(request.user))
 

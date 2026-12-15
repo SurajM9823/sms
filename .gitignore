@@ -16,3 +16,4 @@ backups/
 
 .runtime/
 webpush*.env
+db.sqlite3.*
