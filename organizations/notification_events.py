@@ -1,7 +1,7 @@
 from django.db.models.signals import post_save, m2m_changed
 from django.dispatch import receiver
 from django.utils import timezone
-from .models import WorkEvent, Inquiry, InquiryStageChange, FollowUp, FollowUpChange, Project, ProjectStageChange, ProjectActivity, Sale, Customer, DailyReport, FieldReport, Employee
+from .models import WorkEvent, Inquiry, InquiryStageChange, FollowUp, FollowUpChange, Project, ProjectStageChange, ProjectActivity, Sale, Customer, DailyReport, FieldReport, Employee, LeaveEvent
 from .notifications import emit, supervisors
 
 
@@ -125,3 +125,54 @@ def report(sender, instance, created, raw=False, **kwargs):
     emit(instance.branch.organization, supervisors(instance.branch), f'{kind}-report:{instance.pk}', 'employee_report',
         f'{kind.title()} report submitted: {instance.employee}', f'{instance.branch.name}\nReport date: {instance.date}',
         f'/employees/{kind}', instance.employee.user_id)
+
+
+def notify_leave_event(instance):
+    req = instance.leave_request
+    emp_user = req.employee.user
+    emp_name = emp_user.get_full_name() or emp_user.username
+    date_span = f'{req.start_date.isoformat()}' if req.start_date == req.end_date else f'{req.start_date.isoformat()} to {req.end_date.isoformat()}'
+    summary = f'{req.branch.name} · {req.leave_type.name} ({req.calculated_days} day(s), {date_span})'
+    if instance.reason:
+        summary = f'{summary}\n{instance.reason}'
+
+    approver_actions = {
+        'submitted': ('leave_submitted', f'Leave request submitted: {emp_name}'),
+        'resubmitted': ('leave_resubmitted', f'Leave request resubmitted: {emp_name}'),
+        'cancellation_requested': ('leave_cancellation_requested', f'Leave cancellation requested: {emp_name}'),
+    }
+    employee_actions = {
+        'approved': ('leave_approved', f'Leave approved: {req.leave_type.name}'),
+        'rejected': ('leave_rejected', f'Leave rejected: {req.leave_type.name}'),
+        'returned': ('leave_returned', f'Leave returned for correction: {req.leave_type.name}'),
+        'cancellation_approved': ('leave_cancellation_approved', f'Leave cancellation approved: {req.leave_type.name}'),
+        'cancellation_rejected': ('leave_cancellation_rejected', f'Leave cancellation rejected: {req.leave_type.name}'),
+        'payroll_finalized': ('leave_payroll_finalized', f'Leave payroll finalized: {req.leave_type.name}'),
+        'payroll_correction': ('leave_payroll_correction', f'Leave payroll correction recorded: {req.leave_type.name}'),
+    }
+
+    if instance.action in approver_actions:
+        kind, title = approver_actions[instance.action]
+        recipients = list(supervisors(req.branch))
+        if req.assigned_approver:
+            recipients.append(req.assigned_approver)
+        if req.delegated_approver:
+            recipients.append(req.delegated_approver)
+        recipients = [u for u in recipients if u.pk != emp_user.pk]
+        emit(req.organization, recipients, f'leave-event:{instance.pk}', kind, title, summary, '/leave/approvals', instance.actor_id)
+    elif instance.action in employee_actions:
+        kind, title = employee_actions[instance.action]
+        emit(req.organization, [emp_user], f'leave-event:{instance.pk}', kind, title, summary, '/leave/my', instance.actor_id)
+    elif instance.action == 'delegated':
+        if req.delegated_approver and req.delegated_approver_id != emp_user.pk:
+            emit(req.organization, [req.delegated_approver], f'leave-delegate:{instance.pk}', 'leave_delegated',
+                f'Leave approval delegated: {emp_name}', summary, '/leave/approvals', instance.actor_id)
+        emit(req.organization, [emp_user], f'leave-event:{instance.pk}', 'leave_delegated',
+            f'Leave approver updated: {req.leave_type.name}', summary, '/leave/my', instance.actor_id)
+
+
+@receiver(post_save, sender=LeaveEvent, dispatch_uid='inbox_leave_event')
+def leave_event_receiver(sender, instance, created, raw=False, **kwargs):
+    if not created or raw:
+        return
+    notify_leave_event(instance)

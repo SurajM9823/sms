@@ -6,7 +6,7 @@ from django.db.models.functions import TruncMonth
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from .models import Employee,Customer,Inquiry,Sale,Project,WorkItem,FollowUp,FollowUpChange,WorkEvent,CustomerActivity,DailyReport,FieldReport,InquiryStageChange,ProjectStageChange,SmsMessage,SmsCampaign,OfficeDocument,CustomFormSubmission
+from .models import Employee,Customer,Inquiry,Sale,Project,WorkItem,FollowUp,FollowUpChange,WorkEvent,CustomerActivity,DailyReport,FieldReport,InquiryStageChange,ProjectStageChange,SmsMessage,SmsCampaign,OfficeDocument,CustomFormSubmission,LeaveRequest
 from .workspace_api import endpoint,integer,InvalidRequest,paginate
 from . import report_api,performance_api,calendar_api,work_api
 
@@ -133,11 +133,24 @@ def dashboard(request):
         unassigned=data['inquiries'].filter(assigned_employee__isnull=True,assigned_employees__isnull=True).exclude(status__in=['Won','Lost'])
         for row in unassigned.select_related('customer').order_by('created_at')[:8]:alerts.append({'id':row.pk,'title':f'Inquiry #{row.pk}','customer':row.customer.name,'employee':'Unassigned','due':row.created_at.isoformat(),'kind':'Unassigned inquiry','severity':'Normal','next_action':'Review inquiry assignment','url':f'/customers/{row.customer_id}/inquiries'})
         ranks={'Critical':0,'High':1,'Normal':2};alerts.sort(key=lambda item:(ranks[item['severity']],item['due']))
-        missing=employees.filter(user__is_active=True,daily_report_required=True).filter(Q(joined_on__isnull=True)|Q(joined_on__lte=today)).exclude(pk__in=data['daily'].filter(date=today).values('employee_id'))
+        from .leave_requests import approved_full_day_leave_employee_ids
+        from .schedule_api import non_working_branch_ids_for_day
+        missing=employees.filter(user__is_active=True,daily_report_required=True).filter(Q(joined_on__isnull=True)|Q(joined_on__lte=today)).exclude(pk__in=data['daily'].filter(date=today).values('employee_id')).exclude(pk__in=approved_full_day_leave_employee_ids(scope.organization,today))
+        off_branches=non_working_branch_ids_for_day(scope.organization,missing.values_list('user__branch_id',flat=True).distinct(),today)
+        if off_branches:missing=missing.exclude(user__branch_id__in=off_branches)
+        leave_base=LeaveRequest.objects.filter(organization=scope.organization,branch__in=scope.branches)
+        if request.GET.get('branch','all')!='all':leave_base=leave_base.filter(branch_id=int(request.GET['branch']))
+        dept_param=request.GET.get('department','').strip()
+        if dept_param or (request.GET.get('employee') not in (None,'','all')):leave_base=leave_base.filter(employee__in=employees)
+        if scope.manage_employees:
+            pending_leaves=leave_base.exclude(employee__user=scope.user).filter(status__in=['pending','cancellation_requested']).count()
+        else:
+            pending_leaves=leave_base.filter(employee__user=scope.user,status__in=['pending','cancellation_requested']).count()
+        on_leave_today=(leave_base if scope.manage_employees else leave_base.filter(employee__user=scope.user)).filter(status='approved',start_date__lte=today,end_date__gte=today).values('employee_id').distinct().count()
         return JsonResponse({'today':str(today),'counts':{'Follow-ups due today':pending.filter(due_at__date=today).count(),'Overdue follow-ups':late_follow.count(),'Tasks due today':work.filter(due_at__date=today).count(),'In progress':work.filter(status='In Progress').count(),'Overdue tasks':overdue.count(),'Awaiting review':work.filter(status='Submitted').count(),
-            'Visits scheduled today':work.filter(work_type__in=['Site visit','Measurement','Meeting'],due_at__date=today).exclude(status='Cancelled').count(),'Visits recorded today':data['site-visits'].filter(occurred_at__date=today).count(),'Daily reports today':data['daily'].filter(date=today).count(),'Missing required reports':missing.count(),'Open project issues':open_work.filter(work_type='Project issue').count()},
+            'Visits scheduled today':work.filter(work_type__in=['Site visit','Measurement','Meeting'],due_at__date=today).exclude(status='Cancelled').count(),'Visits recorded today':data['site-visits'].filter(occurred_at__date=today).count(),'Daily reports today':data['daily'].filter(date=today).count(),'Missing required reports':missing.count(),'Pending leave approvals':pending_leaves,'On leave today':on_leave_today,'Open project issues':open_work.filter(work_type='Project issue').count()},
             'upcoming':follow_rows(pending.filter(due_at__gte=now)),'overdue':task_rows(overdue),'alerts':alerts[:35],
-            'missing':[{'id':e.pk,'name':str(e),'url':f'/employees/daily?employee={e.pk}&date={today}'} for e in missing[:10]],'basis':'Current backlog and today; all dates for overdue work. Branch/employee/department filters apply. Missing reports use calendar days; no holiday policy is available.'})
+            'missing':[{'id':e.pk,'name':str(e),'url':f'/employees/daily?employee={e.pk}&date={today}'} for e in missing[:10]],'basis':'Current backlog and today; all dates for overdue work. Branch/employee/department filters apply. Missing reports exclude configured weekly offs, active holidays, and approved full-day leaves.'})
     if section=='customers':
         rows=data['customers'].annotate(activity_count=Count('activities',filter=Q(activities__in=data['visits'],activities__occurred_at__date__range=(start,end)),distinct=True),
             inquiry_count=Count('inquiries',filter=Q(inquiries__in=data['inquiries']),distinct=True),project_count=Count('projects',filter=Q(projects__in=data['projects'],projects__status='Active'),distinct=True))
@@ -203,8 +216,13 @@ def dashboard(request):
             which='site-visits' if metric=='visits_today' else 'daily'
             rows=data[which].filter(**{('occurred_at__date' if which=='site-visits' else 'date'):today})
         elif metric in ('active_employees','missing_reports'):
+            from .leave_requests import approved_full_day_leave_employee_ids
+            from .schedule_api import non_working_branch_ids_for_day
             rows=employees.filter(user__is_active=True).select_related('user__branch','designation').order_by('user__first_name','pk')
-            if metric=='missing_reports':rows=rows.filter(daily_report_required=True).filter(Q(joined_on__isnull=True)|Q(joined_on__lte=today)).exclude(pk__in=data['daily'].filter(date=today).values('employee_id'))
+            if metric=='missing_reports':
+                rows=rows.filter(daily_report_required=True).filter(Q(joined_on__isnull=True)|Q(joined_on__lte=today)).exclude(pk__in=data['daily'].filter(date=today).values('employee_id')).exclude(pk__in=approved_full_day_leave_employee_ids(scope.organization,today))
+                off_branches=non_working_branch_ids_for_day(scope.organization,rows.values_list('user__branch_id',flat=True).distinct(),today)
+                if off_branches:rows=rows.exclude(user__branch_id__in=off_branches)
             response=paginate(request,rows,lambda e:{'id':e.pk,'employee':str(e),'branch':e.user.branch.name,'department':e.department,'designation':e.designation.name,'_url':'/employees'})
             payload=__import__('json').loads(response.content);payload['columns']=[{'key':k,'label':v} for k,v in [('employee','Employee'),('branch','Branch'),('department','Department'),('designation','Designation')]]
             return JsonResponse(payload)

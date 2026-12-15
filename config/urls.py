@@ -1,4 +1,4 @@
-from django.contrib import admin
+vfrom django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
 from organizations import views, auth_api, workspace_api, sms_api, customer_api, inquiry_api, follow_up_api, sales_api, crm_api, project_api
@@ -13,6 +13,8 @@ from organizations import custom_form_api
 from organizations import report_linking
 from organizations import calendar_api
 from organizations import dashboard_api
+from organizations import schedule_api
+from organizations import leave_api
 
 backend_patterns = [
     path('workspace/dashboard/', dashboard_api.dashboard),
@@ -92,6 +94,30 @@ backend_patterns = [
     path('workspace/sms/test/', sms_api.test_send),
     path('workspace/sms/attempts/', sms_api.attempts),
     path('workspace/bootstrap/', workspace_api.bootstrap),
+    path('workspace/schedules/effective/', schedule_api.effective_schedule),
+    path('workspace/schedules/import-local/', schedule_api.import_local_settings),
+    path('workspace/schedules/', schedule_api.schedules),
+    path('workspace/holidays/', schedule_api.holidays),
+    path('workspace/holidays/<int:pk>/', schedule_api.holiday_detail),
+    path('workspace/leave/options/', leave_api.leave_options),
+    path('workspace/leave/types/', leave_api.leave_types),
+    path('workspace/leave/types/<int:pk>/', leave_api.leave_type_detail),
+    path('workspace/leave/assignments/', leave_api.policy_assignments),
+    path('workspace/leave/assignments/<int:pk>/', leave_api.policy_assignment_detail),
+    path('workspace/leave/calculate-preview/', leave_api.calculate_preview),
+    path('workspace/leave/balances/', leave_api.leave_balances),
+    path('workspace/leave/balances/adjust/', leave_api.adjust_balance),
+    path('workspace/leave/balances/allocate/', leave_api.allocate_balances),
+    path('workspace/leave/historical/', leave_api.record_historical),
+    path('workspace/leave/ledger/', leave_api.leave_ledger),
+    path('workspace/leave/summary/', leave_api.leave_summary),
+    path('workspace/leave/requests/', leave_api.leave_requests),
+    path('workspace/leave/requests/export/', leave_api.leave_requests_export),
+    path('workspace/leave/requests/<int:pk>/', leave_api.leave_request_detail),
+    path('workspace/leave/requests/<int:pk>/action/', leave_api.leave_request_action),
+    path('workspace/leave/requests/<int:pk>/payroll-lock/', leave_api.leave_request_payroll_lock),
+    path('workspace/leave/requests/<int:pk>/attachments/', leave_api.leave_request_attachments),
+    path('workspace/leave/attachments/<int:pk>/download/', leave_api.leave_attachment_download),
     path('workspace/lookups/<str:kind>/', workspace_api.lookups),
     path('workspace/branches/', workspace_api.branches),
     path('workspace/branches/<int:pk>/', workspace_api.branch_detail),

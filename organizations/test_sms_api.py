@@ -93,7 +93,7 @@ class SmsSettingsTests(TestCase):
         self.assertIn('not confirmed', first.json()['detail'])
         second = self.call('test', payload, 'post')
         self.assertEqual(first.json()['id'], second.json()['id'])
-        send.assert_called_once_with('test-only-secret-token', 'School', '9841000000', 'Test message')
+        send.assert_called_once_with('test-only-secret-token', 'School', '9841000000', 'Test message\nSchool')
         payload['message'] = 'Changed text'
         self.assertEqual(self.call('test', payload, 'post').status_code, 409)
         self.assertEqual(self.call('attempts').json()['count'], 1)
