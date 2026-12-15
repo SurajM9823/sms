@@ -1,4 +1,4 @@
-vfrom django.contrib import admin
+from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
 from organizations import views, auth_api, workspace_api, sms_api, customer_api, inquiry_api, follow_up_api, sales_api, crm_api, project_api
