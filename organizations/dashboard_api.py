@@ -86,7 +86,9 @@ def dashboard(request):
             cursor=(cursor.replace(day=28)+timedelta(days=4)).replace(day=1) if monthly else cursor+timedelta(days=1)
         branches=[{'label':row['branch__name'],'value':str(row['value']),'count':row['count'],'url':report_url('sales',branch=row['branch_id'])} for row in rows.order_by().values('branch_id','branch__name').annotate(value=Sum('amount'),count=Count('pk')).order_by('-value')]
         categories=count_groups(rows,'categories__name')
-        return JsonResponse({'total':money(rows),'count':rows.count(),'trend':trend,'bucket':'Month' if monthly else 'Day','branches':branches,'categories':categories,'category_basis':'Sale involvement count; a sale may include several categories. No category revenue allocation is recorded.','currency':'NPR'})
+        from .models import SaleItem
+        category_revenue=[{'label':row['product__category__name'] or 'Uncategorized','value':format(row['value'],'.2f'),'category_id':row['product__category_id']} for row in SaleItem.objects.filter(sale__in=rows,product__isnull=False).order_by().values('product__category_id','product__category__name').annotate(value=Sum('line_total')).order_by('-value')]
+        return JsonResponse({'total':money(rows),'count':rows.count(),'trend':trend,'bucket':'Month' if monthly else 'Day','branches':branches,'categories':categories,'category_revenue':category_revenue,'category_basis':'Sale involvement count; a sale may include several categories. Priced inventory bills additionally allocate net revenue to their saved item categories; historical summaries have no allocated revenue.','currency':'NPR'})
     if section=='crm':
         rows=period('inquiries');won=rows.filter(status='Won').count();lost=rows.filter(status='Lost').count()
         follow=period('followups');eligible=follow.exclude(status='Cancelled').count();completed=follow.filter(status='Completed').count()

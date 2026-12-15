@@ -8,12 +8,14 @@ from zipfile import BadZipFile
 import xml.etree.ElementTree as ET
 from django import forms
 from django.db import IntegrityError, transaction
-from django.db.models import Q, F
+from django.db.models import Q, F, Sum
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from .models import Sale, SaleItem, SaleChange, Customer, Inquiry, CustomerActivity, InquiryStageChange, Project, ProductCategory
+from .inventory_service import prepare_bill, save_bill, stock_changes, line_data
+from .models import InventoryProduct
 from .product_categories_api import category_for, selection_input
 from .workspace_api import endpoint, body, valid, paginate, integer, dates, filtered_branch, InvalidRequest
 from .workspace_exports import export_response
@@ -22,7 +24,7 @@ from .workspace_imports import tabular_rows
 
 class SaleForm(forms.ModelForm):
     request_id = forms.UUIDField()
-    amount = forms.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.01'))
+    amount = forms.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal('0.00'))
 
     class Meta:
         model = Sale
@@ -42,11 +44,17 @@ class SaleForm(forms.ModelForm):
                 employees = employees | scope.employees.filter(pk=self.instance.employee_id)
         self.fields['employee'].queryset = employees
         self.fields['employees'].queryset = employees
-        categories = ProductCategory.objects.filter(organization=scope.organization, active=True)
+        categories = ProductCategory.objects.filter(organization=scope.organization)
+        if not self.data.get('_inventory'):categories=categories.filter(active=True)
         if self.instance.pk:
             categories = categories | ProductCategory.objects.filter(organization=scope.organization, sales=self.instance)
         self.fields['categories'].queryset = categories
         self.instance.organization = scope.organization
+
+    def clean_amount(self):
+        amount=self.cleaned_data['amount']
+        if amount<=0 and not self.data.get('_inventory'):raise forms.ValidationError('Sale amount must be positive.')
+        return amount
 
     def clean_date(self):
         value = self.cleaned_data['date']
@@ -92,7 +100,8 @@ def serialize(row, scope=None, include_history=False):
             'employee': {'id': row.employee_id, 'name': row.employee.user.get_full_name() or row.employee.user.username} if row.employee else None,
             'employees': [{'id': e.pk, 'name': str(e)} for e in row.employees.all()] or ([{'id': row.employee_id, 'name': str(row.employee)}] if row.employee else []),
             'categories': [{'id': category.pk, 'name': category.name} for category in row.categories.all()],
-            'items': [{'category_id': item.category_id, 'name': item.name, 'quantity': str(item.quantity), 'unit': item.unit} for item in row.items.all()],
+            'items': [line_data(item) for item in row.items.all()],
+            'is_inventory':row.is_inventory,'version':row.version,'subtotal':str(row.subtotal),'item_discount_total':str(row.item_discount_total),'discount_type':row.discount_type,'discount_value':str(row.discount_value),'bill_discount_amount':str(row.bill_discount_amount),
             'date': row.date.isoformat(), 'reference': row.reference, 'amount': str(row.amount), 'notes': row.notes,
             'recorded_by': row.recorded_by.get_full_name() or row.recorded_by.username if row.recorded_by else 'Former user',
             'created_at': row.created_at.isoformat(), 'is_voided': row.is_voided,
@@ -170,16 +179,14 @@ def sale_snapshot(row):
         'notes': row.notes,
         'employees': employees,
         'categories': [{'id': category.pk, 'name': category.name} for category in row.categories.all()],
-        'items': [{
-            'category_id': item.category_id, 'name': item.name,
-            'quantity': str(item.quantity), 'unit': item.unit,
-        } for item in row.items.all()],
+        'items':[line_data(item) for item in row.items.all()],
+        'is_inventory':row.is_inventory,'version':row.version,'subtotal':str(row.subtotal),'item_discount_total':str(row.item_discount_total),'discount_type':row.discount_type,'discount_value':str(row.discount_value),'bill_discount_amount':str(row.bill_discount_amount),
     }
 
 
 def export_sales(request, queryset):
     def sale_items(row):
-        items = [f"{item.name}: {item.quantity} {item.unit}".strip() for item in row.items.all()]
+        items = [f"{item.name}: {item.quantity} {item.unit}" + (f" @ NPR {item.unit_price}; item discount {item.discount_amount}; bill discount {item.bill_discount_share}; net {item.line_total}" if item.product_id else "").strip() for item in row.items.all()]
         return '; '.join(items) or '; '.join(category.name for category in row.categories.all())
 
     def sale_employees(row):
@@ -189,11 +196,11 @@ def export_sales(request, queryset):
         return '; '.join(str(employee) for employee in employees)
 
     return export_response(request, 'Sales', [
-        'Date', 'Reference', 'Customer', 'Customer mobile', 'Branch', 'Amount', 'Inquiry',
+        'Date', 'Reference', 'Customer', 'Customer mobile', 'Branch', 'Amount', 'Subtotal NPR', 'Item discount NPR', 'Bill discount NPR', 'Bill type', 'Inquiry',
         'Project', 'Employees', 'Items', 'Notes', 'Status', 'Void reason',
     ], ((
         row.date, row.reference, row.customer.name, row.customer.mobile, row.branch.name,
-        row.amount, row.inquiry_id or '', row.project.name if row.project else '',
+        row.amount, row.subtotal if row.is_inventory else '',row.item_discount_total if row.is_inventory else '',row.bill_discount_amount if row.is_inventory else '', 'Inventory bill' if row.is_inventory else 'Historical summary', row.inquiry_id or '', row.project.name if row.project else '',
         sale_employees(row),
         sale_items(row), row.notes, 'Voided' if row.is_voided else 'Active', row.void_reason,
     ) for row in queryset))
@@ -234,6 +241,9 @@ def inquiry_conversion(inquiry, customer, branch, user, reference, digest):
 
 def import_sale_records(request):
     scope = request.scope
+    if request.POST.get('inventory')=='true' or InventoryProduct.objects.filter(organization=scope.organization).exists():
+        from .inventory_api import import_bills
+        return import_bills(request)
     require_sale_manager(scope)
     upload = request.FILES.get('file')
     if not upload:
@@ -458,10 +468,23 @@ def sales(request):
         if request.GET.get('employee'):
             employee_id = integer(request.GET['employee'], 'employee')
             queryset = queryset.filter(Q(employees__pk=employee_id) | Q(employee_id=employee_id)).distinct()
-        if request.GET.get('category'): queryset = queryset.filter(categories__pk=integer(request.GET['category'], 'category')).distinct()
+        category=request.GET.get('category')
+        if category=='uncategorized':queryset=queryset.filter(items__product__isnull=False,items__product__category__isnull=True).distinct()
+        elif category:
+            category_id=integer(category,'category');queryset=queryset.filter(Q(is_inventory=True,items__product__category_id=category_id)|Q(is_inventory=False,categories__pk=category_id)).distinct()
+        if request.GET.get('department'):
+            department=request.GET['department'];queryset=queryset.filter(Q(employees__department=department)|Q(employees__isnull=True,employee__department=department)).distinct()
+        if request.GET.get('status')=='Active':queryset=queryset.filter(is_voided=False)
+        if request.GET.get('status')=='Voided':queryset=queryset.filter(is_voided=True)
+        sort=request.GET.get('sort','-date')
+        if sort not in ('date','-date','amount','-amount','reference','-reference'):raise InvalidRequest('Choose a supported bill sort.')
+        queryset=queryset.order_by(sort,'-pk')
         if request.GET.get('format') in ('csv', 'xlsx', 'print'):
             return export_sales(request, queryset)
-        return paginate(request, queryset, lambda row: serialize(row, scope))
+        response=paginate(request, queryset, lambda row: serialize(row, scope));payload=json.loads(response.content)
+        active=Sale.objects.filter(pk__in=queryset.values('pk'),is_voided=False)
+        payload['summary']={'active_bills':active.count(),'active_net':str(active.aggregate(value=Sum('amount'))['value'] or Decimal('0.00'))}
+        return JsonResponse(payload)
     data = body(request)
     request_id = forms.UUIDField().clean(data.get('request_id'))
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
@@ -470,8 +493,16 @@ def sales(request):
         if previous.request_fingerprint != digest or previous.recorded_by_id != request.user.pk:
             raise InvalidRequest('This sale request reference was already used with different details.')
         return JsonResponse(serialize(previous, scope))
-    form = valid(SaleForm(data, scope=scope))
-    items = clean_sale_items(data.get('items'), form.cleaned_data['categories'])
+    priced=isinstance(data.get('items'),list) and any(isinstance(item,dict) and 'product' in item for item in data['items'])
+    bill=None
+    if priced:
+        items,bill=prepare_bill(scope,data)
+        payload={**data,'amount':str(bill['amount']),'_inventory':True,'categories':list({item['category'].pk for item in items if item['category']})}
+    else:
+        if InventoryProduct.objects.filter(organization=scope.organization).exists():raise InvalidRequest('Select inventory products and quantities for new sales.')
+        payload={key:value for key,value in data.items() if key!='_inventory'}
+    form = valid(SaleForm(payload, scope=scope))
+    if not priced:items = clean_sale_items(data.get('items'), form.cleaned_data['categories'])
     try:
         with transaction.atomic():
             inquiry = inquiry_conversion(
@@ -479,12 +510,14 @@ def sales(request):
                 form.cleaned_data['branch'], request.user, form.cleaned_data['reference'], digest,
             )
             row = form.save(commit=False)
+            row.is_inventory=priced
             row.recorded_by = request.user
             row.request_id = request_id
             row.request_fingerprint = digest
             row.save()
             form.save_m2m()
-            save_sale_items(row, items)
+            if priced:save_bill(row,items,bill,request.user,'Sale recorded')
+            else:save_sale_items(row, items)
             CustomerActivity.objects.create(customer=row.customer, inquiry=inquiry, branch=row.branch, recorded_by=request.user,
                 is_initial=False, activity_type='Purchase recorded', occurred_at=timezone.now(),
                 notes=f"Sale #{row.pk} · {row.reference} · NPR {row.amount}\n{row.notes}")
@@ -511,6 +544,7 @@ def correct(request, pk):
         raise InvalidRequest('A voided sale cannot be corrected.')
     data = body(request)
     reason = reason_value(data)
+    before = sale_snapshot(sale)
 
     employee_ids = list(sale.employees.order_by('pk').values_list('pk', flat=True))
     if not employee_ids and sale.employee_id:
@@ -527,20 +561,30 @@ def correct(request, pk):
     for field in ('date', 'reference', 'amount', 'notes', 'employees', 'categories'):
         if field in data:
             payload[field] = data[field]
+    bill=None
+    if sale.is_inventory:
+        expected=integer(data.get('version'),'sale version',minimum=0)
+        if expected!=sale.version:raise InvalidRequest('This sale changed. Refresh before correcting it.')
+        if 'items' not in data:raise InvalidRequest('Include all product lines when correcting a bill.')
+        prepared,bill=prepare_bill(scope,{**data,'discount_type':data.get('discount_type',sale.discount_type),'discount_value':data.get('discount_value',str(sale.discount_value))},sale)
+        payload.update(amount=str(bill['amount']),_inventory=True,categories=list({item['category'].pk for item in prepared if item['category']}))
+    elif any(isinstance(item,dict) and 'product' in item for item in data.get('items',[])):
+        raise InvalidRequest('Historical summary sales cannot be converted into stock bills. Void and create a new bill if appropriate.')
     form = SaleForm(payload, instance=sale, scope=scope)
     if not form.is_valid():
         raise InvalidRequest('Correct the highlighted sale details.', form.errors)
-    items = clean_sale_items(data['items'], form.cleaned_data['categories']) if 'items' in data else None
+    items = prepared if bill is not None else clean_sale_items(data['items'], form.cleaned_data['categories']) if 'items' in data else None
     if 'categories' in data and 'items' not in data:
         raise InvalidRequest('Include a quantity and unit for each selected product/material.')
 
-    before = sale_snapshot(sale)
     updated = form.save(commit=False)
+    if not Sale.objects.filter(pk=sale.pk,version=sale.version,is_voided=False).update(version=F('version')+1):raise InvalidRequest('This sale changed. Refresh and retry.')
+    updated.version+=1
     updated.save()
     form.save_m2m()
-    if items is not None:
-        save_sale_items(updated, items)
-    after = sale_snapshot(updated)
+    if bill is not None:save_bill(updated,items,bill,request.user,reason)
+    elif items is not None:save_sale_items(updated, items)
+    after = sale_snapshot(rows(scope).get(pk=updated.pk))
     SaleChange.objects.create(
         sale=updated, action='corrected', reason=reason,
         before_data=before, after_data=after, actor=request.user,
@@ -556,8 +600,13 @@ def void(request, pk):
     sale = get_object_or_404(rows(scope).select_for_update(), pk=pk)
     if sale.is_voided:
         raise InvalidRequest('This sale has already been voided.')
-    reason = reason_value(body(request))
+    data=body(request)
+    reason = reason_value(data)
+    if sale.is_inventory and integer(data.get('version'),'sale version',minimum=0)!=sale.version:raise InvalidRequest('This sale changed. Refresh before voiding it.')
     before = sale_snapshot(sale)
+    if not Sale.objects.filter(pk=sale.pk,version=sale.version,is_voided=False).update(version=F('version')+1):raise InvalidRequest('This sale changed. Refresh and retry.')
+    sale.version+=1
+    if sale.is_inventory:stock_changes(sale,[],request.user,reason)
     sale.is_voided = True
     sale.voided_by = request.user
     sale.voided_at = timezone.now()
@@ -585,6 +634,8 @@ def sales_import_template(request):
         'Project name', 'Employee usernames', 'Item / material', 'Quantity',
         'Unit', 'Notes',
     ]
+    if request.GET.get('inventory')=='true' or InventoryProduct.objects.filter(organization=request.scope.organization).exists():
+        headers=['Customer mobile','Date','Reference','SKU','Quantity','Unit price','Item discount type','Item discount value','Bill discount type','Bill discount value','Employee usernames','Inquiry ID','Project name','Notes']
     return export_response(request, 'Sales import template', headers, [])
 
 

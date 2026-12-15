@@ -12,9 +12,17 @@ from organizations import document_api
 from organizations import custom_form_api
 from organizations import report_linking
 from organizations import calendar_api
+from organizations import inventory_api
 from organizations import dashboard_api
 
 backend_patterns = [
+    path('workspace/inventory/products/', inventory_api.products),
+    path('workspace/inventory/products/<int:pk>/', inventory_api.product_detail),
+    path('workspace/inventory/adjustments/', inventory_api.adjust),
+    path('workspace/inventory/movements/', inventory_api.movements),
+    path('workspace/sales/items-report/', inventory_api.item_report),
+    path('workspace/sales/<int:pk>/bill/', inventory_api.bill),
+
     path('workspace/dashboard/', dashboard_api.dashboard),
     path('workspace/calendar/events/', calendar_api.events),
     path('workspace/reports/<str:kind>/sources/', report_linking.preview),

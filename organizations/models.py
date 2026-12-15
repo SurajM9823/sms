@@ -134,6 +134,13 @@ class Sale(models.Model):
     categories = models.ManyToManyField(ProductCategory, blank=True, related_name='sales')
     date = models.DateField()
     reference = models.CharField(max_length=100)
+    is_inventory = models.BooleanField(default=False)
+    version = models.PositiveIntegerField(default=0)
+    subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    item_discount_total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    discount_type = models.CharField(max_length=7, default='none')
+    discount_value = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    bill_discount_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     notes = models.TextField(max_length=2000, blank=True)
     recorded_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='recorded_sales')
@@ -150,12 +157,21 @@ class Sale(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['organization', 'request_id'], name='unique_org_sale_request'),
             models.UniqueConstraint(models.functions.Lower('reference'), 'branch', name='unique_branch_sale_reference'),
-            models.CheckConstraint(condition=models.Q(amount__gt=0), name='positive_sale_amount'),
+            models.CheckConstraint(condition=models.Q(amount__gte=0)&(models.Q(is_inventory=True)|models.Q(amount__gt=0)), name='positive_sale_amount'),
         ]
 
 
 class SaleItem(models.Model):
     sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name='items')
+    product = models.ForeignKey('InventoryProduct', null=True, blank=True, on_delete=models.PROTECT, related_name='sale_items')
+    sku = models.CharField(max_length=80, blank=True)
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    gross_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    discount_type = models.CharField(max_length=7, default='none')
+    discount_value = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    discount_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    bill_discount_share = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    line_total = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     category = models.ForeignKey(ProductCategory, null=True, blank=True, on_delete=models.SET_NULL, related_name='sale_items')
     name = models.CharField(max_length=200)
     quantity = models.DecimalField(max_digits=14, decimal_places=3)
@@ -902,3 +918,46 @@ class ChatAttachment(models.Model):
     size = models.PositiveBigIntegerField()
     content_type = models.CharField(max_length=100, blank=True)
     uploaded_at = models.DateTimeField(auto_now_add=True)
+
+
+class InventoryProduct(models.Model):
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
+    category = models.ForeignKey(ProductCategory, null=True, blank=True, on_delete=models.PROTECT, related_name='inventory_products')
+    sku = models.CharField(max_length=80)
+    name = models.CharField(max_length=200)
+    unit = models.CharField(max_length=30, default='Piece')
+    selling_price = models.DecimalField(max_digits=14, decimal_places=2)
+    reorder_level = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    active = models.BooleanField(default=True)
+    version = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+    class Meta:
+        ordering = ['name','pk']
+        constraints = [models.UniqueConstraint(models.functions.Lower('sku'),'organization',name='inventory_unique_org_sku'),models.CheckConstraint(condition=models.Q(selling_price__gte=0,reorder_level__gte=0),name='inventory_product_nonnegative')]
+
+
+class InventoryStock(models.Model):
+    product = models.ForeignKey(InventoryProduct, on_delete=models.PROTECT, related_name='stocks')
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    version = models.PositiveIntegerField(default=0)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['product','branch'],name='inventory_unique_product_branch'),models.CheckConstraint(condition=models.Q(quantity__gte=0),name='inventory_stock_nonnegative')]
+
+
+class StockMovement(models.Model):
+    product = models.ForeignKey(InventoryProduct, on_delete=models.PROTECT)
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT)
+    sale = models.ForeignKey(Sale, null=True, blank=True, on_delete=models.PROTECT)
+    sale_version = models.PositiveIntegerField(null=True, blank=True)
+    kind = models.CharField(max_length=20)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    balance_after = models.DecimalField(max_digits=14, decimal_places=3)
+    reason = models.CharField(max_length=1000)
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    request_id = models.UUIDField(null=True, blank=True)
+    fingerprint = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ['-created_at','-pk']
+        constraints = [models.UniqueConstraint(fields=['branch','request_id'],name='inventory_adjustment_request'),models.UniqueConstraint(fields=['sale','sale_version','product'],name='inventory_sale_version_product')]
