@@ -922,7 +922,6 @@ class ChatAttachment(models.Model):
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
 
-<<<<<<< HEAD
 class InventoryProduct(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT)
     category = models.ForeignKey(ProductCategory, null=True, blank=True, on_delete=models.PROTECT, related_name='inventory_products')
@@ -964,7 +963,8 @@ class StockMovement(models.Model):
     class Meta:
         ordering = ['-created_at','-pk']
         constraints = [models.UniqueConstraint(fields=['branch','request_id'],name='inventory_adjustment_request'),models.UniqueConstraint(fields=['sale','sale_version','product'],name='inventory_sale_version_product')]
-=======
+
+
 WEEKDAY_CODES = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
 
 
@@ -1548,4 +1548,3 @@ class LeaveEvent(models.Model):
 
     def __str__(self):
         return f'Leave #{self.leave_request_id}: {self.action} ({self.from_status} -> {self.to_status})'
->>>>>>> 281efcaa18f47aaea4915884fb81538f60cde593
