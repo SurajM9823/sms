@@ -245,13 +245,19 @@ def detail(request, pk):
     return JsonResponse(serialize(rows(request.scope).get(pk=row.pk), detail=True))
 
 @endpoint(['POST'])
+@transaction.atomic
 def contact(request, pk):
     require_project_manager(request.scope); project = get_object_or_404(rows(request.scope), pk=pk); data = body(request)
-    required = ['role', 'name']
-    if any(not str(data.get(k, '')).strip() for k in required): raise InvalidRequest('Contact role and name are required.')
-    if data.get('role') not in dict(ProjectContact.ROLE_CHOICES): raise InvalidRequest('Choose a valid contact role.')
-    record = ProjectContact(project=project, **{k: str(data.get(k, '')).strip() for k in ['role','name','organization_name','mobile','email','address','notes']})
-    record.full_clean(); record.save()
+    contacts=data.get('contacts',[data])
+    if not isinstance(contacts,list) or not 1<=len(contacts)<=50:raise InvalidRequest('Provide between 1 and 50 contacts.')
+    prepared=[]
+    for item in contacts:
+        if not isinstance(item,dict):raise InvalidRequest('Provide valid contact details.')
+        if any(not str(item.get(k,'')).strip() for k in ('role','name')):raise InvalidRequest('Contact role and name are required for every contact.')
+        if item.get('role') not in dict(ProjectContact.ROLE_CHOICES):raise InvalidRequest('Choose a valid contact role.')
+        record=ProjectContact(project=project,**{key:str(item.get(key,'')).strip() for key in ['role','name','organization_name','mobile','email','address','notes']})
+        record.full_clean();prepared.append(record)
+    for record in prepared:record.save()
     return JsonResponse(serialize(rows(request.scope).get(pk=pk)), status=201)
 
 @endpoint(['POST'])
