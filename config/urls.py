@@ -16,8 +16,15 @@ from organizations import inventory_api
 from organizations import dashboard_api
 from organizations import schedule_api
 from organizations import leave_api
+from organizations import group_api
 
 backend_patterns = [
+    path('workspace/organizations/', group_api.organizations),
+    path('workspace/groups/', group_api.create_group),
+    path('workspace/groups/overview/', group_api.overview),
+    path('workspace/groups/records/', group_api.records),
+    path('workspace/groups/<int:pk>/organizations/', group_api.add_organization),
+    path('workspace/groups/<int:pk>/memberships/', group_api.memberships),
     path('workspace/inventory/products/', inventory_api.products),
     path('workspace/inventory/products/<int:pk>/', inventory_api.product_detail),
     path('workspace/inventory/adjustments/', inventory_api.adjust),
@@ -139,6 +146,7 @@ backend_patterns = [
     path('auth/csrf/', auth_api.csrf, name='auth_csrf'),
     path('auth/login/', auth_api.sign_in, name='auth_login'),
     path('auth/me/', auth_api.me, name='auth_me'),
+    path('auth/organization/', auth_api.switch_organization, name='auth_organization'),
     path('auth/logout/', auth_api.sign_out, name='auth_logout'),
     path('admin/', admin.site.urls),
     path('login/', auth_views.LoginView.as_view(template_name='registration/login.html'), name='login'),

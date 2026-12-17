@@ -16,7 +16,7 @@ from .workspace_api import endpoint, body, valid, paginate, integer, InvalidRequ
 def can_work(scope, inquiry, follow_up=None):
     if scope.owner:
         return True
-    if inquiry.branch_id != scope.user.branch_id:
+    if inquiry.branch_id != scope.branch_id:
         return False
     people = [inquiry.registered_by_id]
     employee = follow_up.assigned_employee if follow_up else inquiry.assigned_employee

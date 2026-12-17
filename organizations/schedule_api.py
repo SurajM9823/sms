@@ -233,7 +233,7 @@ def _resolve_target_branch_for_read(scope, raw_branch):
     if not scope.owner:
         if raw_branch and raw_branch not in ('all', ''):
             return get_object_or_404(scope.branches, pk=integer(raw_branch, 'branch'))
-        return scope.user.branch
+        return scope.branch
     if raw_branch and raw_branch not in ('all', 'org', ''):
         return get_object_or_404(scope.branches, pk=integer(raw_branch, 'branch'))
     return None
@@ -244,7 +244,7 @@ def _resolve_schedule_target_for_write(scope, data):
     if raw_branch in (None, '', 'org'):
         scope.require_owner()
         return None
-    if not scope.owner and integer(raw_branch, 'branch') != scope.user.branch_id:
+    if not scope.owner and integer(raw_branch, 'branch') != scope.branch_id:
         raise PermissionDenied
     return get_object_or_404(scope.branches, pk=integer(raw_branch, 'branch'))
 
@@ -254,9 +254,9 @@ def _resolve_holiday_branch_for_write(scope, raw_branch):
         if raw_branch in (None, '', 'org', 'all'):
             raise PermissionDenied
         branch_id = integer(raw_branch, 'branch')
-        if branch_id != scope.user.branch_id:
+        if branch_id != scope.branch_id:
             raise PermissionDenied
-        return scope.user.branch
+        return scope.branch
     if raw_branch in (None, '', 'org'):
         return None
     return get_object_or_404(scope.organization.branches, pk=integer(raw_branch, 'branch'))
@@ -434,7 +434,7 @@ def holiday_detail(request, pk):
         return JsonResponse(serialize_holiday(row))
 
     scope.require_manager()
-    if not scope.owner and row.branch_id != scope.user.branch_id:
+    if not scope.owner and row.branch_id != scope.branch_id:
         raise PermissionDenied
 
     if request.method == 'DELETE':
@@ -488,7 +488,7 @@ def import_local_settings(request):
     scope.require_manager()
     data = body(request)
 
-    target_branch = None if scope.owner else scope.user.branch
+    target_branch = None if scope.owner else scope.branch
     if not scope.owner and target_branch is None:
         raise PermissionDenied
 

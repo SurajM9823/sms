@@ -352,7 +352,7 @@ def _visible_assignments(scope):
         return qs
     if scope.manage_employees:
         return qs.filter(Q(branch__in=scope.branches) | Q(employee__user__branch__in=scope.branches))
-    return qs.filter(Q(branch=scope.user.branch) | Q(employee__user=scope.user))
+    return qs.filter(Q(branch=scope.branch) | Q(employee__user=scope.user))
 
 
 def _resolve_approver(scope, raw_id, field_label, employee=None):
@@ -531,7 +531,7 @@ def policy_assignment_detail(request, pk):
     scope.require_manager()
     if not scope.owner:
         target_branch_id = row.branch_id if row.branch_id else row.employee.user.branch_id
-        if target_branch_id != scope.user.branch_id:
+        if target_branch_id != scope.branch_id:
             raise PermissionDenied
 
     if request.method == 'DELETE':
@@ -645,9 +645,9 @@ def calculate_preview(request):
             employee = own_emp
         if raw_branch not in (None, '', 'all'):
             b_id = integer(raw_branch, 'branch')
-            if b_id != scope.user.branch_id:
+            if b_id != scope.branch_id:
                 raise PermissionDenied
-        branch = scope.user.branch
+        branch = scope.branch
     else:
         if raw_emp not in (None, ''):
             employee = get_object_or_404(scope.employees, pk=integer(raw_emp, 'employee'))
@@ -656,7 +656,7 @@ def calculate_preview(request):
             if employee and employee.user.branch_id != branch.pk:
                 raise InvalidRequest('Selected employee does not belong to the selected branch.')
         elif employee is None and not scope.owner:
-            branch = scope.user.branch
+            branch = scope.branch
 
     try:
         result = calculate_leave_days(
@@ -795,7 +795,7 @@ def _scope_leave_queryset(request, qs):
     if branch_filter and branch_filter != 'all':
         b_id = integer(branch_filter, 'branch')
         if not scope.manage_employees:
-            if b_id != scope.user.branch_id:
+            if b_id != scope.branch_id:
                 raise PermissionDenied
         else:
             _resolve_scoped_branch(scope, b_id)
@@ -954,7 +954,7 @@ def allocate_balances(request):
     if raw_branch not in (None, '', 'all'):
         branch = _resolve_scoped_branch(scope, raw_branch)
     elif not scope.owner:
-        branch = scope.user.branch
+        branch = scope.branch
 
     employees = None
     raw_emp = data.get('employee_id') if data.get('employee_id') not in (None, '') else data.get('employee')
@@ -1146,7 +1146,7 @@ def _serialize_leave_attachment(att):
         'file_size': att.file_size,
         'uploaded_by': _user_summary(att.uploaded_by),
         'created_at': att.created_at.isoformat(),
-        'download_url': f'/api/workspace/leave/attachments/{att.pk}/download/',
+        'download_url': f'/api/workspace/leave/attachments/{att.pk}/download/?workspace_organization={att.organization_id}',
     }
 
 
@@ -1327,7 +1327,7 @@ def _filtered_leave_requests(request):
     if branch_filter and branch_filter != 'all':
         b_id = integer(branch_filter, 'branch')
         if not scope.manage_employees:
-            if b_id != scope.user.branch_id:
+            if b_id != scope.branch_id:
                 raise PermissionDenied
         else:
             _resolve_scoped_branch(scope, b_id)

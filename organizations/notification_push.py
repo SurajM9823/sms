@@ -18,7 +18,8 @@ def push_payload(notice):
     title = notice.title.encode('utf-8')[:600].decode('utf-8', 'ignore')
     body = notice.body.encode('utf-8')[:2200].decode('utf-8', 'ignore')
     if body != notice.body: body += '…'
-    return json.dumps({'id': notice.pk, 'title': title, 'body': body, 'url': notice.url}, ensure_ascii=False)
+    from .notifications import serialize
+    return json.dumps({'id': notice.pk, 'title': title, 'body': body, 'url': serialize(notice)['url']}, ensure_ascii=False)
 
 
 def reminder_current(notice, now):
@@ -52,8 +53,8 @@ def dispatch_push(limit=100, heartbeat=None, should_stop=None):
         row = NotificationDelivery.objects.select_related('notification__recipient', 'notification__organization', 'subscription').filter(pk=pk).first()
         if not row: continue
         notice, user = row.notification, row.notification.recipient
-        active = user.is_active and (notice.organization.owner_id == user.pk and user.is_organization_user or
-            user.branch_id and user.branch.organization_id == notice.organization_id and user.branch.status == 'Active')
+        from .organization_access import available_organizations
+        active = available_organizations(user).filter(pk=notice.organization_id).exists()
         if not active or row.subscription.user_id != user.pk or notice.read_at or notice.created_at < now-timedelta(days=1) or not reminder_current(notice, now):
             NotificationDelivery.objects.filter(pk=pk).update(status='Skipped', detail='Read, expired or access changed.')
             continue

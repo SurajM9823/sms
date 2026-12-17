@@ -6,18 +6,26 @@ from django.middleware.csrf import get_token
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from .models import Organization, Employee
+from .organization_access import available_organizations
 
 
-def payload(user):
-    branch = user.branch
-    organization = branch.organization if branch else Organization.objects.filter(owner=user).first()
+def payload(user, organization_id=None):
+    from .workspace_api import Scope
+    from django.core.exceptions import PermissionDenied
+    try:
+        scope = Scope(user, organization_id)
+    except PermissionDenied:
+        scope = None
+    organization = scope.organization if scope else None
+    branch = scope.branches.first() if scope and not scope.owner and scope.branches.count() == 1 else None
     employee = Employee.objects.select_related('designation').filter(user=user).first()
-    role = user.role
+    role = user.role if user.role_id and organization and user.role.organization_id == organization.pk else None
     return {'user': {
         'id': user.pk, 'username': user.username, 'first_name': user.first_name,
         'last_name': user.last_name, 'email': user.email,
-        'user_type': 'superuser' if user.is_superuser else ('organization_owner' if organization and organization.owner_id == user.pk else 'branch_user'),
-        'is_employee': employee is not None,
+        'user_type': 'superuser' if user.is_superuser else ('organization_owner' if scope and scope.owner else 'branch_user'),
+        'is_employee': employee is not None and user.branch_id is not None and organization is not None and user.branch.organization_id == organization.pk,
+        'read_only': scope.read_only if scope else False,
         'role': {'id': role.pk, 'name': role.name} if role else None,
         'organization': {'id': organization.pk, 'name': organization.name, 'email': organization.email, 'phone': organization.phone, 'address': organization.address} if organization else None,
         'branch': {'id': branch.pk, 'name': branch.name, 'code': branch.code} if branch else None,
@@ -42,7 +50,7 @@ def sign_in(request):
     except (ValueError, UnicodeDecodeError):
         return JsonResponse({'error': 'Provide a JSON username and password.'}, status=400)
     user = authenticate(request, username=data['username'], password=data['password'])
-    if user is None or (user.branch_id and (user.branch.status or '').lower() != 'active' and not Organization.objects.filter(owner=user).exists()):
+    if user is None or (user.branch_id and (user.branch.status or '').lower() != 'active' and not available_organizations(user).exists()):
         return JsonResponse({'error': 'Invalid username or password.'}, status=401)
     login(request, user)
     return JsonResponse(payload(user))
@@ -51,9 +59,35 @@ def sign_in(request):
 @never_cache
 @require_GET
 def me(request):
-    if not request.user.is_authenticated or (request.user.branch_id and (request.user.branch.status or '').lower() != 'active' and not Organization.objects.filter(owner=request.user).exists()):
+    if not request.user.is_authenticated or (request.user.branch_id and (request.user.branch.status or '').lower() != 'active' and not available_organizations(request.user).exists()):
         return JsonResponse({'error': 'Authentication required.'}, status=401)
-    return JsonResponse(payload(request.user))
+    from .organization_access import selected_organization
+    profile = payload(request.user, selected_organization(request))
+    if profile['user']['organization'] is None:
+        request.session.pop('active_organization_id', None)
+        profile = payload(request.user)
+    return JsonResponse(profile)
+
+
+@never_cache
+@require_POST
+def switch_organization(request):
+    if not request.user.is_authenticated:
+        return JsonResponse({'error': 'Authentication required.'}, status=401)
+    from .workspace_api import Scope
+    from django.core.exceptions import PermissionDenied
+    try:
+        data = json.loads(request.body)
+        organization_id = data.get('organization') if isinstance(data, dict) else None
+        if type(organization_id) is not int:
+            raise ValueError
+        scope = Scope(request.user, organization_id)
+    except (ValueError, UnicodeDecodeError):
+        return JsonResponse({'error': 'Choose an organization.'}, status=400)
+    except PermissionDenied:
+        return JsonResponse({'error': 'You do not have access to this organization.'}, status=403)
+    request.session['active_organization_id'] = scope.organization.pk
+    return JsonResponse(payload(request.user, scope.organization.pk))
 
 
 @never_cache

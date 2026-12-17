@@ -63,10 +63,10 @@ def _document_queryset(scope, branches=None):
 
 def _selected_branch(scope, requested=None):
     if requested in (None, ''):
-        requested = scope.user.branch_id
+        requested = scope.branch_id
     if requested == 'all':
         if not scope.owner:
-            requested = scope.user.branch_id
+            requested = scope.branch_id
         else:
             raise InvalidRequest('Select one branch for this document.')
     branch_id = integer(requested, 'branch')
@@ -145,7 +145,7 @@ def documents(request):
         return create_folder(request)
 
     branches = scope.branches
-    branch_filter = request.GET.get('branch', 'all' if scope.owner else str(scope.user.branch_id))
+    branch_filter = request.GET.get('branch', 'all' if scope.owner else str(scope.branch_id))
     if branch_filter != 'all':
         branches = branches.filter(pk=integer(branch_filter, 'branch'))
         if not branches.exists():

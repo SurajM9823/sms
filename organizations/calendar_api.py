@@ -122,7 +122,7 @@ def events(request):
     result.sort(key=lambda row:(row['start'],row['id']))
     payload={'results':result[:1000],'count':total,'truncated':total>1000,'timezone':str(timezone.get_current_timezone()),'from':str(start),'to':str(end)}
     if kind=='leave':
-        branch_obj=scope.branches.filter(pk=int(branch)).first() if (branch and branch!='all') else (scope.user.branch if not scope.owner else None)
+        branch_obj=scope.branches.filter(pk=int(branch)).first() if (branch and branch!='all') else (scope.branch if not scope.owner else None)
         schedule=resolve_effective_schedule(scope.organization,branch=branch_obj)
         holiday_q=Q(branch__isnull=True)|Q(branch=branch_obj) if branch_obj else Q(branch__isnull=True)
         holiday_rows=Holiday.objects.filter(organization=scope.organization,is_active=True,date__gte=start,date__lt=end).filter(holiday_q).select_related('branch').order_by('date','pk')

@@ -12,14 +12,24 @@ log = logging.getLogger(__name__)
 
 
 def serialize(row):
+    url = row.url
+    if row.organization.group_id:
+        from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query))
+        query['workspace_organization'] = str(row.organization_id)
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
     return {'id': row.pk, 'kind': row.kind, 'title': row.title, 'body': row.body,
-            'url': row.url, 'created_at': row.created_at.isoformat(),
+            'url': url, 'organization_id': row.organization_id, 'created_at': row.created_at.isoformat(),
             'read_at': row.read_at.isoformat() if row.read_at else None}
 
 
 def supervisors(branch):
     return User.objects.filter(Q(pk=branch.organization.owner_id, is_organization_user=True) |
-        Q(branch=branch, role__organization=branch.organization, role__can_manage_users=True), is_active=True)
+        Q(branch=branch, role__organization=branch.organization, role__can_manage_users=True) |
+        Q(group_memberships__group_id=branch.organization.group_id, group_memberships__role='admin', group_memberships__group_id__isnull=False) |
+        Q(organization_access__organization=branch.organization, organization_access__role='admin') |
+        Q(organization_access__organization=branch.organization, organization_access__branch=branch, organization_access__role='manager'), is_active=True).distinct()
 
 
 @transaction.atomic
@@ -29,7 +39,10 @@ def emit(organization, recipients, key, kind, title, body, url, actor_id=None):
     ids = [getattr(u, 'pk', u) for u in recipients]
     users = User.objects.filter(pk__in=ids, is_active=True).filter(
         Q(pk=organization.owner_id, is_organization_user=True) |
-        Q(branch__organization=organization, branch__status='Active'))
+        Q(branch__organization=organization, branch__status='Active') |
+        Q(group_memberships__group_id=organization.group_id, group_memberships__group_id__isnull=False) |
+        Q(organization_access__organization=organization, organization_access__branch__isnull=True) |
+        Q(organization_access__organization=organization, organization_access__branch__status='Active')).distinct()
     for user in users:
         if user.pk == actor_id: continue
         row, created = Notification.objects.get_or_create(recipient=user, event_key=key[:220],

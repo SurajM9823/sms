@@ -88,7 +88,7 @@ def serialize(customer, scope):
             'branch': {'id': customer.branch_id, 'name': customer.branch.name},
             'projects': [{'id': p.pk, 'name': p.name, 'status': p.status, 'stage': p.stage.name if p.stage else None, 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None} for p in customer.projects.select_related('stage').all()],
             'created_at': customer.created_at.isoformat(), 'updated_at': customer.updated_at.isoformat(),
-            'can_edit': scope.owner or customer.branch_id == scope.user.branch_id}
+            'can_edit': scope.owner or customer.branch_id == scope.branch_id}
 
 
 def save(request, instance=None):
@@ -136,6 +136,6 @@ def customer_detail(request, pk):
     if request.method == 'GET':
         return JsonResponse(serialize(customer, request.scope))
     # Shared discovery does not grant branch staff ownership-transfer/edit powers.
-    if not request.scope.owner and customer.branch_id != request.user.branch_id:
+    if not request.scope.owner and customer.branch_id != request.scope.branch_id:
         raise PermissionDenied
     return save(request, customer)

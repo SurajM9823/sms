@@ -14,6 +14,8 @@ logger = logging.getLogger(__name__)
 
 class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
     async def connect(self):
+        from urllib.parse import parse_qs
+        self.organization_id = parse_qs(self.scope.get('query_string', b'').decode()).get('organization', [None])[0]
         user = self.scope['user']
         if not user.is_authenticated or not await self.has_organization(user):
             await self.close(code=4401)
@@ -122,8 +124,10 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({'type': 'chat.pong'})
 
     async def chat_notification(self, event):
-        if not await self.session_active(event.get('organization_id')):
+        if not await self.session_active():
             await self.close(code=4401)
+            return
+        if not await self.session_active(event.get('organization_id')):
             return
         await self.send_json(event['payload'])
 
@@ -138,7 +142,7 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
         user = User.objects.filter(pk=self.scope['user'].pk, is_active=True).select_related('branch__organization').first()
         if not user: return False
         try:
-            scope = Scope(user)
+            scope = Scope(user, self.organization_id)
             return organization_id is None or scope.organization.pk == organization_id
         except PermissionDenied:
             return False
@@ -146,7 +150,7 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def has_organization(self, user):
         try:
-            Scope(user)
+            Scope(user, self.organization_id)
             return True
         except PermissionDenied:
             return False
@@ -154,11 +158,11 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def can_access_conversation(self, conversation_id):
         try:
-            scope = Scope(self.scope['user'])
+            scope = Scope(self.scope['user'], self.organization_id)
         except PermissionDenied:
             return False
         conversation = ChatConversation.objects.filter(
             pk=conversation_id,
             organization=scope.organization,
         ).first()
-        return conversation is not None and can_access_chat_conversation(scope, conversation)
+        return conversation is not None and not scope.read_only and can_access_chat_conversation(scope, conversation)

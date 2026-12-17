@@ -30,7 +30,7 @@ def settings(request):
     scope = request.scope
     gateway = SmsGateway.objects.filter(organization=scope.organization).first()
     if request.method == 'GET':
-        return JsonResponse(gateway_data(gateway, scope.owner, scope.organization, request.user.branch))
+        return JsonResponse(gateway_data(gateway, scope.owner, scope.organization, request.scope.branch))
     scope.require_owner()
     data = body(request)
     if set(data) - {'sender_id', 'token', 'clear_token', 'enabled'}:
@@ -63,7 +63,7 @@ def settings(request):
         gateway.sender_id, gateway.enabled, gateway.updated_by = sender.strip(), enabled, request.user
         gateway.full_clean()
         gateway.save()
-    return JsonResponse(gateway_data(gateway, True, scope.organization, request.user.branch))
+    return JsonResponse(gateway_data(gateway, True, scope.organization, request.scope.branch))
 
 
 @endpoint(['POST'])
@@ -108,7 +108,7 @@ def test_send(request):
         raise InvalidRequest('Enter a test message of 1-1000 characters.')
     text = text.strip()
     original_text = text
-    branch = request.user.branch
+    branch = request.scope.branch
     organization_name, branch_name = saved_identity(scope.organization.pk,
         branch.pk if branch and branch.organization_id == scope.organization.pk else None)
     text = render_message(text, organization_name, branch_name, {'mobile': mobile})

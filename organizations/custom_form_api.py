@@ -118,7 +118,7 @@ def record_options(request,pk):
 
 
 def file_data(row):
-    return {'id':row.pk,'name':row.name,'size':row.size,'content_type':row.content_type,'url':f'/api/workspace/custom-form-files/{row.pk}/'}
+    return {'id':row.pk,'name':row.name,'size':row.size,'content_type':row.content_type,'url':f'/api/workspace/custom-form-files/{row.pk}/?workspace_organization={row.branch.organization_id}'}
 
 
 def response_data(row,scope,detail=False):

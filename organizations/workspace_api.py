@@ -32,7 +32,10 @@ def endpoint(methods):
                 response['Allow'] = ', '.join(methods)
                 return response
             try:
-                request.scope = Scope(request.user)
+                from .organization_access import selected_organization
+                request.scope = Scope(request.user, selected_organization(request))
+                if request.scope.read_only and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+                    raise PermissionDenied
                 return view(request, *args, **kwargs)
             except InvalidRequest as error:
                 return JsonResponse({'error': error.message, 'fields': error.fields or {}}, status=400)
@@ -49,20 +52,31 @@ def endpoint(methods):
 
 
 class Scope:
-    def __init__(self, user):
+    def __init__(self, user, organization_id=None):
+        from .organization_access import available_organizations, access_level
         self.user = user
-        owned = Organization.objects.filter(owner=user).first()
-        self.owner = owned is not None and user.is_organization_user
-        self.organization = owned if self.owner else (user.branch.organization if user.branch_id else None)
+        owned = Organization.objects.filter(owner=user).order_by('pk').first() if user.is_organization_user else None
+        if organization_id is not None:
+            try:
+                organization_id = int(organization_id)
+            except (TypeError, ValueError):
+                raise PermissionDenied
+            self.organization = available_organizations(user).filter(pk=organization_id).first()
+        else:
+            self.organization = owned or (user.branch.organization if user.branch_id and user.branch.status.lower() == 'active' else None) or available_organizations(user).first()
         if not self.organization:
             raise PermissionDenied
-        if not self.owner and (user.branch.status or '').lower() != 'active':
-            raise PermissionDenied
+        level, branch_id = access_level(user, self.organization)
+        self.access_role = level
+        self.read_only = level == 'viewer'
+        self.owner = level == 'admin'
         self.branches = Branch.objects.filter(organization=self.organization)
-        if not self.owner:
-            self.branches = self.branches.filter(pk=user.branch_id)
+        if branch_id:
+            self.branches = self.branches.filter(pk=branch_id)
+        self.branch = self.branches.filter(pk=branch_id or user.branch_id).first() if branch_id or user.branch_id else None
+        self.branch_id = self.branch.pk if self.branch else None
         self.employees = Employee.objects.filter(user__branch__in=self.branches).select_related('user__branch', 'user__role', 'designation')
-        self.manage_employees = self.owner or bool(user.branch_id and user.role_id and user.role.organization_id == self.organization.pk and user.role.can_manage_users)
+        self.manage_employees = self.owner or level in ('viewer', 'manager') or bool(user.branch_id and user.role_id and user.role.organization_id == self.organization.pk and user.role.can_manage_users)
 
     def require_owner(self):
         if not self.owner:
@@ -156,7 +170,7 @@ def employee_data(employee):
 @endpoint(['GET'])
 def bootstrap(request):
     scope = request.scope
-    return JsonResponse({'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees, 'view_all_branches': scope.owner},
+    return JsonResponse({'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees and not scope.read_only, 'view_all_branches': scope.branches.count() > 1 or scope.owner, 'read_only': scope.read_only},
                          'branches': list(scope.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'customer_branches': list(scope.organization.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'roles': list(scope.organization.roles.values('id', 'name', 'can_manage_users')),

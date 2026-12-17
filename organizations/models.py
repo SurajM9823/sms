@@ -1,6 +1,7 @@
 import uuid
 from decimal import Decimal
 from django.contrib.auth.models import AbstractUser
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -399,8 +400,27 @@ class User(AbstractUser):
     role = models.ForeignKey('Role', null=True, blank=True, on_delete=models.PROTECT, related_name='users')
     is_organization_user = models.BooleanField(default=True, verbose_name='Organization user')
 
+class OrganizationGroup(models.Model):
+    name = models.CharField(max_length=200)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='created_organization_groups')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+
+class GroupMembership(models.Model):
+    group = models.ForeignKey(OrganizationGroup, on_delete=models.CASCADE, related_name='memberships')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='group_memberships')
+    role = models.CharField(max_length=10, choices=[('admin', 'Administrator'), ('viewer', 'Reporting viewer')])
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['group', 'user'], name='unique_group_membership')]
+
+
 class Organization(models.Model):
-    owner = models.OneToOneField(User, on_delete=models.PROTECT, related_name='organization')
+    owner = models.ForeignKey(User, on_delete=models.PROTECT, related_name='owned_organizations')
+    group = models.ForeignKey(OrganizationGroup, null=True, blank=True, on_delete=models.PROTECT, related_name='organizations')
     name = models.CharField(max_length=200)
     email = models.EmailField(blank=True)
     phone = models.CharField(max_length=30, blank=True)
@@ -424,6 +444,24 @@ class Branch(models.Model):
         constraints = [models.UniqueConstraint(fields=['organization', 'code'], name='unique_branch_code_per_org')]
     def __str__(self):
         return f'{self.name} ({self.organization})'
+
+
+class OrganizationAccess(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='organization_access')
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name='access_assignments')
+    branch = models.ForeignKey(Branch, null=True, blank=True, on_delete=models.CASCADE)
+    role = models.CharField(max_length=10, choices=[('admin', 'Administrator'), ('manager', 'Branch manager'), ('viewer', 'Reporting viewer')])
+
+    def clean(self):
+        if self.branch_id and self.branch.organization_id != self.organization_id:
+            raise ValidationError('Branch must belong to the selected organization.')
+        if self.role == 'manager' and not self.branch_id:
+            raise ValidationError('A branch manager must have a branch.')
+        if self.role == 'admin' and self.branch_id:
+            raise ValidationError('Organization administrators cannot be restricted to one branch.')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'organization'], name='unique_organization_access')]
 
 
 class Role(models.Model):

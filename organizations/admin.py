@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from .models import User, Organization, Branch, Role, Designation, Employee, DailyReport, FieldReport
+from .models import OrganizationGroup, GroupMembership, OrganizationAccess
 
 admin.site.site_header = 'SMS Administration'
 admin.site.site_title = 'SMS Admin'
@@ -21,7 +22,8 @@ class OrganizationUserAdmin(UserAdmin):
 
 @admin.register(Organization)
 class OrganizationAdmin(admin.ModelAdmin):
-    list_display = ('name', 'owner', 'email', 'created_at')
+    list_display = ('name', 'group', 'owner', 'email', 'created_at')
+    list_filter = ('group',)
     search_fields = ('name', 'owner__username')
     autocomplete_fields = ('owner',)
 
@@ -37,3 +39,6 @@ admin.site.register(Employee)
 
 admin.site.register(DailyReport)
 admin.site.register(FieldReport)
+admin.site.register(OrganizationGroup)
+admin.site.register(GroupMembership)
+admin.site.register(OrganizationAccess)
