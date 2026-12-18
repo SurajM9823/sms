@@ -61,6 +61,33 @@ class ProjectForm(forms.ModelForm):
             if values.get(field) is not None and values[field] < 0: self.add_error(field, 'Use a non-negative value.')
         return values
 
+def save_project_contacts(project, data):
+    """Replace the three report contacts when the structured project form is saved."""
+    contacts = data.get('project_contacts')
+    if contacts is None:
+        return
+    if not isinstance(contacts, dict):
+        raise InvalidRequest('Provide valid company, consultant and contractor details.')
+    for role in ('Company', 'Consultant', 'Contractor'):
+        item = contacts.get(role.lower(), {})
+        if not isinstance(item, dict):
+            raise InvalidRequest('Provide valid project contact details.')
+        values = {key: str(item.get(key, '') or '').strip() for key in ('name','organization_name','mobile','email','address','notes')}
+        if role == 'Company' and not values['name']:
+            values.update(name=project.organization.name, organization_name=project.organization.name,
+                mobile=project.organization.phone, email=project.organization.email, address=project.organization.address[:4096])
+        existing = project.contacts.filter(role=role)
+        if values['name']:
+            record = existing.first()
+            if record:
+                for key, value in values.items(): setattr(record, key, value)
+                record.save()
+                existing.exclude(pk=record.pk).delete()
+            else:
+                ProjectContact.objects.create(project=project, role=role, **values)
+        else:
+            existing.delete()
+
 def serialize(p, detail=False):
     # Optional project sub-records must never prevent the core detail page from loading.
     try: contacts = list(p.contacts.values('id','role','name','organization_name','mobile','email','address','notes'))
@@ -69,7 +96,7 @@ def serialize(p, detail=False):
     except Exception: activities = []
     try: history = [{'id': x.pk, 'from_stage': x.from_stage, 'to_stage': x.to_stage, 'reason': x.reason, 'changed_by': x.changed_by.get_full_name() or x.changed_by.username if x.changed_by else 'Former user', 'changed_at': x.changed_at.isoformat()} for x in p.stage_changes.select_related('changed_by').all()]
     except Exception: history = []
-    data = {'id': p.pk, 'name': p.name, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
+    data = {'id': p.pk, 'name': p.name, 'organization': {'id':p.organization_id,'name':p.organization.name}, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
     from .map_locations import map_url
     data['map_url'] = map_url(p.site_address)
     if detail:
@@ -96,8 +123,19 @@ def export_projects(request):
     require_project_manager(request.scope)
     queryset = filtered_projects(request)
     if request.GET.get('format') not in ('csv','xlsx','print'): raise InvalidRequest('Choose csv, xlsx or print.')
-    data=((p.name,p.customer.name,p.customer.mobile,p.project_type.name if p.project_type else '',p.stage.name if p.stage else '',p.status,p.site_address,p.expected_quantity,p.quantity_unit,p.estimated_value,p.currency,p.expected_completion,p.notes) for p in queryset)
-    return export_response(request,'Projects',['Project name','Customer','Mobile','Project type','Phase','Status','Site address','Expected quantity','Quantity unit','Estimated value','Currency','Expected completion','Notes'],data)
+    data=[]
+    for index, p in enumerate(queryset, 1):
+        for row_index, (label, role) in enumerate([('Company Details','Company'),('Consultant Details','Consultant'),('Contractor Details','Contractor'),('Project Details',None)]):
+            contact = p.contacts.filter(role=role).first() if role else None
+            organization = p.organization
+            name = (contact.name if contact else '') or (organization.name if role == 'Company' else '') or (p.name if role is None else '')
+            address = (contact.address if contact else '') or (organization.address if role == 'Company' else '') or (p.site_address if role is None else '')
+            phone = (contact.mobile if contact else '') or (organization.phone if role == 'Company' else '') or (p.customer.mobile if role is None else '')
+            email = (contact.email if contact else '') or (organization.email if role == 'Company' else '')
+            contact_person = (contact.organization_name if contact else '') or (organization.name if role == 'Company' else '')
+            remarks = f'Phase: {p.stage.name if p.stage else "-"}; Status: {p.status}' if role is None else (contact.notes if contact else '')
+            data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name if role is None else '',p.expected_quantity or '','',p.estimated_value or '',remarks))
+    return export_response(request,'Master Project Report',['S.N.','Date','Particulars','Name','Address','Contact Person','Contact No.','E-Mail Address','Project','Expected','Interested','Total','Remarks'],data)
 
 @endpoint(['POST'])
 @transaction.atomic
@@ -154,8 +192,18 @@ def import_projects(request):
 def projects(request):
     scope = request.scope; seed(scope)
     if request.method == 'GET':
-        return paginate(request, filtered_projects(request), serialize)
+        queryset = filtered_projects(request)
+        return paginate(request, queryset, serialize)
     data = body(request)
+    organization_id = data.pop('organization', None)
+    if organization_id:
+        from .organization_access import available_organizations
+        organization = available_organizations(request.user).filter(pk=integer(organization_id, 'organization')).first()
+        if not organization:
+            raise InvalidRequest('Choose an organization available to your account.')
+        from .workspace_api import Scope
+        scope = Scope(request.user, organization.pk)
+    data['project_contacts'] = data.get('project_contacts', {})
     form = valid(ProjectForm(data, scope=scope))
     row = form.save(commit=False); row.organization = scope.organization; row.created_by = request.user
     if row.interested_materials is None:
@@ -165,11 +213,13 @@ def projects(request):
     if row.branch.organization_id != scope.organization.pk:
         raise InvalidRequest('Choose a branch from your organization.', {'branch': ['Invalid branch.']})
     try:
-        with transaction.atomic(): row.save()
+        with transaction.atomic():
+            row.save()
+            save_project_contacts(row, data)
     except IntegrityError as error:
         detail = str(error).split('\n')[0][:240]
         raise InvalidRequest('This project could not be saved.', {'project': [f'Database constraint: {detail}']})
-    return JsonResponse(serialize(rows(scope).get(pk=row.pk)), status=201)
+    return JsonResponse(serialize(rows(scope).get(pk=row.pk), detail=True), status=201)
 
 
 @endpoint(['POST'])
@@ -238,6 +288,7 @@ def detail(request, pk):
         form = valid(ProjectForm(initial, instance=row, scope=request.scope))
         with transaction.atomic():
             row = form.save()
+            save_project_contacts(row, data)
             new_stage = row.stage.name if row.stage else ''
             if old_stage != new_stage:
                 ProjectStageChange.objects.create(project=row, from_stage=old_stage, to_stage=new_stage, reason=str(data.get('reason','')).strip(), changed_by=request.user)
@@ -360,3 +411,4 @@ def attachment_download(request, pk, attachment_id):
     response['X-Content-Type-Options'] = 'nosniff'
     response['Content-Security-Policy'] = "default-src 'none'"
     return response
+

@@ -170,7 +170,7 @@ def employee_data(employee):
 @endpoint(['GET'])
 def bootstrap(request):
     scope = request.scope
-    return JsonResponse({'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees and not scope.read_only, 'view_all_branches': scope.branches.count() > 1 or scope.owner, 'read_only': scope.read_only},
+    return JsonResponse({'organization': {'id':scope.organization.pk,'name':scope.organization.name}, 'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees and not scope.read_only, 'view_all_branches': scope.branches.count() > 1 or scope.owner, 'read_only': scope.read_only},
                          'branches': list(scope.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'customer_branches': list(scope.organization.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'roles': list(scope.organization.roles.values('id', 'name', 'can_manage_users')),
