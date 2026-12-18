@@ -7,3 +7,6 @@ whitenoise==6.12.0
 python-dotenv==1.2.4
 gunicorn==23.0.0
 cryptography==51.0.1
+Pillow==12.3.0
+fpdf2==2.9.0
+uharfbuzz==0.57.0

@@ -91,7 +91,7 @@ def events(request):
             result.append({'id':f'work:{row.pk}','source_id':row.pk,'kind':'work','type':row.work_type,'title':row.title,'start':row.due_at.isoformat(),
                 'end':(row.calendar_end or row.due_at+timedelta(hours=1)).isoformat(),'all_day':False,'customer':row.customer.name if row.customer_id else 'Internal task','project':row.project.name if row.project else '',
                 'branch':row.branch.name,'branch_id':row.branch_id,'employees':[{'id':e.pk,'name':str(e)} for e in team],
-                'status':row.status,'priority':row.priority,'location':row.location,'notes':row.instructions,'version':row.version,
+                'status':row.status,'priority':row.priority,'location':row.location or (f'{row.latitude},{row.longitude}' if row.latitude is not None and row.longitude is not None else ''),'notes':row.instructions,'version':row.version,
                 'end_inferred':row.calendar_end is None,'can_edit':editable,'can_cancel':editable,'overdue':row.due_at<now and row.status not in ('Submitted','Approved','Cancelled'),'url':f'/work/{row.pk}'})
     if kind in ('all','followup'):
         total+=follow.count()

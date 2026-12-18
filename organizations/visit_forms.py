@@ -21,10 +21,16 @@ def meeting_data(data, existing):
     result = {}
     if 'met_contacts' in data: result['met_contacts'] = contacts(data['met_contacts'])
     if 'discussed' in data: result['discussed'] = forms.CharField(max_length=4000, required=False).clean(data['discussed'])
-    if 'location' in data: result['location'] = forms.CharField(max_length=500, required=False).clean(data['location'])
+    if 'location' in data: result['location'] = forms.CharField(max_length=4096, required=False).clean(data['location'])
     for key, minimum, maximum in [('latitude', -90, 90), ('longitude', -180, 180)]:
         if key in data:
             result[key] = forms.DecimalField(max_digits=10, decimal_places=6, min_value=minimum, max_value=maximum, required=False).clean(data[key])
+    from .map_locations import location_coordinates
+    point = location_coordinates(result.get('location', ''))
+    if point and result.get('latitude') is None and result.get('longitude') is None:
+        result['latitude'], result['longitude'] = point
+    elif 'location' in result and result['location'] != existing.location and 'latitude' not in result and 'longitude' not in result:
+        result['latitude'] = result['longitude'] = None
     latitude = result.get('latitude', existing.latitude)
     longitude = result.get('longitude', existing.longitude)
     if (latitude is None) != (longitude is None): raise forms.ValidationError('Provide both latitude and longitude.')

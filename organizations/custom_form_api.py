@@ -258,7 +258,7 @@ def download(request,pk):
     elif file.uploaded_by_id!=request.user.pk: raise Http404
     try: handle=file.file.open('rb')
     except FileNotFoundError: raise InvalidRequest('This file is unavailable.')
-    preview=request.GET.get('preview')=='1' and file.content_type in ('image/jpeg','image/png','image/webp')
+    preview=request.GET.get('preview')=='1' and file.content_type in ('image/jpeg','image/png','image/webp','image/avif')
     response=FileResponse(handle,as_attachment=not preview,filename=file.name,content_type=file.content_type if preview else 'application/octet-stream')
     response['X-Content-Type-Options']='nosniff';response['Content-Security-Policy']="default-src 'none'"
     return response

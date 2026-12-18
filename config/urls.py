@@ -17,8 +17,12 @@ from organizations import dashboard_api
 from organizations import schedule_api
 from organizations import leave_api
 from organizations import group_api
+from organizations import activity_pdf
 
 backend_patterns = [
+    path('workspace/projects/<int:pk>/pdf/', activity_pdf.project_pdf),
+    path('workspace/work/<int:pk>/pdf/', activity_pdf.work_pdf),
+    path('workspace/site-visits/<int:pk>/pdf/', activity_pdf.visit_pdf),
     path('workspace/organizations/', group_api.organizations),
     path('workspace/groups/', group_api.create_group),
     path('workspace/groups/overview/', group_api.overview),

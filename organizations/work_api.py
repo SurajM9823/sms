@@ -39,7 +39,8 @@ def serialize(row, scope, detail=False):
         if not own and submitter != scope.user.pk: actions.append('approve')
     if row.status not in ('Approved', 'Cancelled') and manager:
         actions.extend(['reassign', 'participants', 'reschedule', 'cancel'])
-    data = {'id': row.pk, 'title': row.title, 'work_type': row.work_type, 'priority': row.priority,
+    from .map_locations import map_url
+    data = {'id': row.pk, 'map_url': map_url(row.location, row.latitude, row.longitude), 'title': row.title, 'work_type': row.work_type, 'priority': row.priority,
             'branch': {'id': row.branch_id, 'name': row.branch.name},
             'customer': {'id': row.customer_id, 'name': row.customer.name, 'mobile': row.customer.mobile} if row.customer_id else None,
             'inquiry_id': row.inquiry_id, 'project': {'id': row.project_id, 'name': row.project.name} if row.project else None,
@@ -84,6 +85,15 @@ class WorkForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        from .map_locations import location_coordinates
+        point = location_coordinates(data.get('location', ''))
+        if point and data.get('latitude') is None and data.get('longitude') is None:
+            data['latitude'], data['longitude'] = point
+        if (data.get('latitude') is None) != (data.get('longitude') is None):
+            self.add_error('latitude', 'Provide both latitude and longitude.')
+        for key, limit in [('latitude', 90), ('longitude', 180)]:
+            if data.get(key) is not None and abs(data[key]) > limit:
+                self.add_error(key, f'{key.title()} is outside its valid range.')
         if data.get('due_at') and data.get('calendar_end'):
             from .calendar_api import end_time
             end_time(data['due_at'],data['calendar_end'])

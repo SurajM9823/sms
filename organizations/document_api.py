@@ -22,6 +22,7 @@ MIME_TYPES = {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
+    '.avif': 'image/avif',
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -35,7 +36,7 @@ OOXML_CONTENT = {
     '.xlsx': 'xl/workbook.xml',
     '.pptx': 'ppt/presentation.xml',
 }
-PREVIEW_TYPES = {'.pdf', '.jpg', '.jpeg', '.png', '.webp'}
+PREVIEW_TYPES = {'.pdf', '.jpg', '.jpeg', '.png', '.webp', '.avif'}
 
 
 def _safe_name(value, label='name', maximum=255):
@@ -311,6 +312,7 @@ def _validate_upload(upload):
         '.jpg': header.startswith(b'\xff\xd8\xff'),
         '.jpeg': header.startswith(b'\xff\xd8\xff'),
         '.webp': header.startswith(b'RIFF') and header[8:12] == b'WEBP',
+        '.avif': header[4:8] == b'ftyp',
         '.docx': False,
         '.xlsx': False,
         '.pptx': False,
@@ -329,6 +331,12 @@ def _validate_upload(upload):
             upload.seek(0)
     if not valid:
         raise InvalidRequest(f'{upload.name} is not a valid {suffix[1:].upper()} file.')
+
+    from .document_images import optimize_document_image
+    upload = optimize_document_image(upload)
+    suffix = Path(upload.name).suffix.lower()
+    if upload.size > MAX_FILE_SIZE:
+        raise InvalidRequest('The optimized image exceeds the 20 MB file limit.')
 
     digest = hashlib.sha256()
     for chunk in upload.chunks():
