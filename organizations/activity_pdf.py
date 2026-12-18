@@ -160,7 +160,11 @@ def project_context(pdf, project):
                ('Assigned employee', str(project.assigned_employee) if project.assigned_employee_id else ''),
                ('Estimated value', f'{project.currency} {project.estimated_value:,.2f}' if project.estimated_value is not None else ''),
                ('Expected quantity', f'{project.expected_quantity} {project.quantity_unit}' if project.expected_quantity is not None else ''),
-               ('Expected completion', when(project.expected_completion)), ('Created', when(project.created_at))])
+               ('Interested items', ', '.join(project.interested_materials or [])), ('Expected completion', when(project.expected_completion)), ('Created', when(project.created_at))])
+    details = project_api.custom_form_details(project)
+    if details:
+        pdf.section('Custom form data')
+        pdf.paragraph(details)
     pdf.location(project.site_address)
     customer_context(pdf, project.customer)
 

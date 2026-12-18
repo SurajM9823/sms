@@ -49,15 +49,19 @@ class ProjectForm(forms.ModelForm):
         self.fields['assigned_employee'].queryset = scope.employees.filter(user__is_active=True)
     def clean(self):
         values = super().clean()
-        values['interested_materials'] = values.get('interested_materials') or []
+        materials = values.get('interested_materials') or []
+        if not isinstance(materials, list) or any(not isinstance(x, str) or not x.strip() or len(x) > 200 for x in materials):
+            self.add_error('interested_materials', 'Choose valid interest categories (up to 200 characters each).')
+        else:
+            values['interested_materials'] = list(dict.fromkeys(x.strip() for x in materials))
         if values.get('inquiry') and values.get('customer') and values['inquiry'].customer_id != values['customer'].pk:
             self.add_error('inquiry', 'Choose an inquiry belonging to this customer.')
         branch, employee = values.get('branch'), values.get('assigned_employee')
         if employee and branch and employee.user.branch_id != branch.pk:
             self.add_error('assigned_employee', 'Choose an employee in the selected branch.')
-        if values.get('expected_quantity') is not None and not values.get('quantity_unit'):
+        if values.get('expected_quantity') and not values.get('quantity_unit'):
             self.add_error('quantity_unit', 'Add a unit when entering expected quantity.')
-        for field in ('estimated_value', 'expected_quantity'):
+        for field in ('estimated_value',):
             if values.get(field) is not None and values[field] < 0: self.add_error(field, 'Use a non-negative value.')
         return values
 
@@ -88,6 +92,19 @@ def save_project_contacts(project, data):
         else:
             existing.delete()
 
+def custom_form_details(project):
+    from .models import CustomFormSubmission
+    submissions = CustomFormSubmission.objects.filter(form__organization=project.organization,
+        target_type='project', target_id=project.pk, branch_id=project.branch_id).select_related('form_version').prefetch_related('answers').order_by('created_at', 'pk')
+    result = []
+    for submission in submissions:
+        schema = submission.form_version.schema
+        labels = {field['key']: field.get('label', field['key']) for field in schema.get('fields', [])}
+        answers = '; '.join(f"{labels.get(answer.key, answer.key)}: {answer.text}" for answer in submission.answers.all())
+        result.append(f"{schema.get('name', 'Custom form')} (#{submission.pk}): {answers}")
+    return '\n'.join(result)
+
+
 def serialize(p, detail=False):
     # Optional project sub-records must never prevent the core detail page from loading.
     try: contacts = list(p.contacts.values('id','role','name','organization_name','mobile','email','address','notes'))
@@ -99,6 +116,7 @@ def serialize(p, detail=False):
     data = {'id': p.pk, 'name': p.name, 'organization': {'id':p.organization_id,'name':p.organization.name}, 'customer': {'id': p.customer_id, 'name': p.customer.name, 'mobile': p.customer.mobile}, 'inquiry_id': p.inquiry_id, 'inquiry': {'id': p.inquiry_id, 'status': p.inquiry.status} if p.inquiry else None, 'branch': {'id': p.branch_id, 'name': p.branch.name}, 'project_type_id': p.project_type_id, 'stage_id': p.stage_id, 'project_type': p.project_type.name if p.project_type else None, 'stage': p.stage.name if p.stage else None, 'site_address': p.site_address, 'expected_quantity': str(p.expected_quantity) if p.expected_quantity is not None else None, 'quantity_unit': p.quantity_unit, 'interested_materials': p.interested_materials or [], 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None, 'currency': p.currency, 'expected_completion': p.expected_completion.isoformat() if p.expected_completion else None, 'status': p.status, 'notes': p.notes, 'assigned_employee': {'id': p.assigned_employee_id, 'name': p.assigned_employee.user.get_full_name() or p.assigned_employee.user.username} if p.assigned_employee else None, 'contacts': contacts, 'activities': activities, 'stage_history': history, 'created_at': p.created_at.isoformat(), 'updated_at': p.updated_at.isoformat()}
     from .map_locations import map_url
     data['map_url'] = map_url(p.site_address)
+    data['custom_form_data'] = custom_form_details(p)
     if detail:
         data['attachments'] = [{'id': a.pk, 'name': a.original_name, 'caption': a.caption, 'uploaded_by': a.uploaded_by.get_full_name() or a.uploaded_by.username if a.uploaded_by else 'Former user', 'created_at': a.created_at.isoformat()} for a in p.attachments.select_related('uploaded_by')]
     return data
@@ -125,6 +143,7 @@ def export_projects(request):
     if request.GET.get('format') not in ('csv','xlsx','print'): raise InvalidRequest('Choose csv, xlsx or print.')
     data=[]
     for index, p in enumerate(queryset, 1):
+        form_details = custom_form_details(p)
         for row_index, (label, role) in enumerate([('Company Details','Company'),('Consultant Details','Consultant'),('Contractor Details','Contractor'),('Project Details',None)]):
             contact = p.contacts.filter(role=role).first() if role else None
             organization = p.organization
@@ -135,8 +154,8 @@ def export_projects(request):
             contact_person = (contact.organization_name if contact else '') or (organization.name if role == 'Company' else '')
             remarks = f'Phase: {p.stage.name if p.stage else "-"}; Status: {p.status}' if role is None else (contact.notes if contact else '')
             customer = p.customer
-            data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name if role is None else '',p.expected_quantity or '','',p.estimated_value or '',customer.name,customer.mobile,p.stage.name if p.stage else '',p.status,remarks))
-    return export_response(request,'Master Project Report',['S.N.','Date','Particulars','Name','Address','Contact Person','Contact No.','E-Mail Address','Project','Expected','Interested','Total','Customer','Customer Contact No.','Phase','Status','Remarks'],data,grouped_report=True)
+            data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name,' '.join(filter(None, [p.expected_quantity, p.quantity_unit])),', '.join(p.interested_materials or []),p.estimated_value or '',customer.name,customer.mobile,p.stage.name if p.stage else '',p.status,remarks,form_details))
+    return export_response(request,'Master Project Report',['S.N.','Date','Particulars','Name','Address','Contact Person','Contact No.','E-Mail Address','Project','Expected','Interested','Total','Customer','Customer Contact No.','Phase','Status','Remarks','Custom form data'],data,grouped_report=True)
 
 @endpoint(['POST'])
 @transaction.atomic
@@ -345,7 +364,12 @@ def catalogs(request):
         if not name or kind not in ('type','stage'): raise InvalidRequest('Provide a valid catalog name and kind.')
         model = ProjectType if kind == 'type' else ProjectStage
         obj, _ = model.objects.get_or_create(organization=scope.organization, name=name)
-    return JsonResponse({'types': list(ProjectType.objects.filter(organization=scope.organization, active=True).values('id','name')), 'stages': list(ProjectStage.objects.filter(organization=scope.organization, active=True).values('id','name','position'))})
+    saved = rows(scope)
+    from .models import ProductCategory
+    categories = set(ProductCategory.objects.filter(organization=scope.organization, active=True).values_list('name', flat=True))
+    for materials in saved.values_list('interested_materials', flat=True):
+        categories.update(materials or [])
+    return JsonResponse({'interest_categories': sorted(categories, key=str.casefold), 'units': sorted(set(saved.exclude(quantity_unit='').values_list('quantity_unit', flat=True)), key=str.casefold), 'types': list(ProjectType.objects.filter(organization=scope.organization, active=True).values('id','name')), 'stages': list(ProjectStage.objects.filter(organization=scope.organization, active=True).values('id','name','position'))})
 
 
 @endpoint(['POST'])
