@@ -134,8 +134,9 @@ def export_projects(request):
             email = (contact.email if contact else '') or (organization.email if role == 'Company' else '')
             contact_person = (contact.organization_name if contact else '') or (organization.name if role == 'Company' else '')
             remarks = f'Phase: {p.stage.name if p.stage else "-"}; Status: {p.status}' if role is None else (contact.notes if contact else '')
-            data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name if role is None else '',p.expected_quantity or '','',p.estimated_value or '',remarks))
-    return export_response(request,'Master Project Report',['S.N.','Date','Particulars','Name','Address','Contact Person','Contact No.','E-Mail Address','Project','Expected','Interested','Total','Remarks'],data)
+            customer = p.customer
+            data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name if role is None else '',p.expected_quantity or '','',p.estimated_value or '',customer.name,customer.mobile,p.stage.name if p.stage else '',p.status,remarks))
+    return export_response(request,'Master Project Report',['S.N.','Date','Particulars','Name','Address','Contact Person','Contact No.','E-Mail Address','Project','Expected','Interested','Total','Customer','Customer Contact No.','Phase','Status','Remarks'],data,grouped_report=True)
 
 @endpoint(['POST'])
 @transaction.atomic
