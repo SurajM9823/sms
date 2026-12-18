@@ -56,7 +56,8 @@ def export_response(request, title, headers, rows, *, grouped_report=False):
                 group_num = (row_num-3)//4
                 row_index = (row_num-3)%4
                 shade = 3 if group_num%2==0 else 0
-                cells = ''.join(cell(value,row_num,i+1,shade) for i,value in enumerate(row))
+                merged_columns = {1,2,9,10,11,12,13,14,15,16}
+                cells = ''.join(cell(value,row_num,i+1,shade) for i,value in enumerate(row) if row_index == 0 or i+1 not in merged_columns)
                 sheet_rows.append(f'<row r="{row_num}" ht="20">{cells}</row>')
             merges = [f'A1:{col_name(len(headers))}1']
             for start in range(3,3+len(rows),4):
