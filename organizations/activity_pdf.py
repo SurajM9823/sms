@@ -106,16 +106,20 @@ class ActivityPDF(FPDF):
             if value is None or value == '':
                 continue
             (long if len(text(value)) > 450 else normal).append((label, value))
-        self.set_font('Noto', '', 9)
+        self.set_font('Noto', '', 8.5)
         self.set_text_color(30, 41, 59)
         if normal:
-            with self.table(col_widths=(42, 136), line_height=5.2, padding=2,
+            with self.table(col_widths=(35, 54, 35, 54), line_height=4.8, padding=1.5,
                             first_row_as_headings=False, borders_layout='HORIZONTAL_LINES',
                             wrapmode='WORD') as table:
-                for label, value in normal:
+                for index in range(0, len(normal), 2):
                     row = table.row()
-                    row.cell(text(label), style=FontFace(emphasis='BOLD', color=(71,85,105)))
-                    row.cell(text(value))
+                    for label, value in normal[index:index + 2]:
+                        row.cell(text(label), style=FontFace(emphasis='BOLD', color=(71,85,105), fill_color=(241,245,249)))
+                        row.cell(text(value))
+                    if len(normal[index:index + 2]) == 1:
+                        row.cell('')
+                        row.cell('')
         for label, value in long:
             self.section(label)
             self.paragraph(value)
