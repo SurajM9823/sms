@@ -231,6 +231,7 @@ class Project(models.Model):
     project_type = models.ForeignKey(ProjectType, null=True, blank=True, on_delete=models.PROTECT, related_name='projects')
     stage = models.ForeignKey(ProjectStage, null=True, blank=True, on_delete=models.PROTECT, related_name='projects')
     site_address = models.CharField(max_length=4096, blank=True)
+    expected_items = models.JSONField(default=list, blank=True)
     expected_quantity = models.CharField(max_length=300, blank=True, default="")
     quantity_unit = models.CharField(max_length=200, blank=True)
     interested_materials = models.JSONField(default=list, blank=True, null=False)

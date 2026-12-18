@@ -159,7 +159,7 @@ def project_context(pdf, project):
                ('Current phase', project.stage.name if project.stage_id else ''), ('Current status', project.status),
                ('Assigned employee', str(project.assigned_employee) if project.assigned_employee_id else ''),
                ('Estimated value', f'{project.currency} {project.estimated_value:,.2f}' if project.estimated_value is not None else ''),
-               ('Expected quantity', f'{project.expected_quantity} {project.quantity_unit}' if project.expected_quantity is not None else ''),
+               ('Expected items', project_api.expected_items_text(project)),
                ('Interested items', ', '.join(project.interested_materials or [])), ('Expected completion', when(project.expected_completion)), ('Created', when(project.created_at))])
     details = project_api.custom_form_details(project)
     if details:

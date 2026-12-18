@@ -55,16 +55,16 @@ def export_response(request, title, headers, rows, *, grouped_report=False):
                 group_num = (row_num-3)//4
                 row_index = (row_num-3)%4
                 shade = 3 if group_num%2==0 else 0
-                merged_columns = {1,2,9,10,11,12,13,14,15,16,18}
+                merged_columns = {1,2,9,10,11,12,13,14,15,16,18,19}
                 cells = ''.join(cell(value,row_num,i+1,shade) for i,value in enumerate(row) if row_index == 0 or i+1 not in merged_columns)
                 sheet_rows.append(f'<row r="{row_num}" ht="20">{cells}</row>')
             merges = [f'A1:{col_name(len(headers))}1']
             for start in range(3,3+len(rows),4):
                 end=start+3
-                for column in (1,2,9,10,11,12,13,14,15,16,18):
+                for column in (1,2,9,10,11,12,13,14,15,16,18,19):
                     if start+3 < 3+len(rows):
                         merges.append(f'{col_name(column)}{start}:{col_name(column)}{end}')
-            sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' + ''.join(f'<col min="{i}" max="{i}" width="{width}" customWidth="1"/>' for i,width in enumerate([7,12,22,24,28,22,16,25,24,12,12,14,24,18,16,14,34,55],1)) + '</cols><sheetData>' + ''.join(sheet_rows) + '</sheetData><mergeCells count="'+str(len(merges))+'">' + ''.join(f'<mergeCell ref="{ref}"/>' for ref in merges) + '</mergeCells><autoFilter ref="A2:R2"/></worksheet>'
+            sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' + ''.join(f'<col min="{i}" max="{i}" width="{width}" customWidth="1"/>' for i,width in enumerate([7,12,22,24,28,22,16,25,24,12,12,14,24,18,16,14,34,55,16],1)) + '</cols><sheetData>' + ''.join(sheet_rows) + '</sheetData><mergeCells count="'+str(len(merges))+'">' + ''.join(f'<mergeCell ref="{ref}"/>' for ref in merges) + '</mergeCells><autoFilter ref="A2:S2"/></worksheet>'
         else:
             sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
             for row in [headers, *rows]:
