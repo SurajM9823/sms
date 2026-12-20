@@ -18,6 +18,7 @@ from organizations import schedule_api
 from organizations import leave_api
 from organizations import group_api
 from organizations import activity_pdf
+from organizations import client_followup_api
 
 backend_patterns = [
     path('workspace/projects/<int:pk>/pdf/', activity_pdf.project_pdf),
@@ -97,6 +98,9 @@ backend_patterns = [
     path('workspace/projects/import/', project_api.import_projects),
     path('workspace/project-catalogs/', project_api.catalogs),
     path('workspace/follow-ups/', follow_up_api.follow_ups),
+    path('workspace/client-followup-records/', client_followup_api.records),
+    path('workspace/client-followup-records/import/', client_followup_api.import_followups),
+    path('workspace/client-followup-records/export/', client_followup_api.export_followups),
     path('workspace/follow-ups/<int:pk>/complete/', follow_up_api.complete),
     path('workspace/follow-ups/<int:pk>/reschedule/', follow_up_api.reschedule),
     path('workspace/follow-ups/<int:pk>/cancel/', follow_up_api.cancel),

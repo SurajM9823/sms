@@ -85,7 +85,9 @@ class CustomerForm(forms.ModelForm):
 
 def serialize(customer, scope):
     from .map_locations import map_url
-    return {'id': customer.pk, 'address_map_url': map_url(customer.address), 'delivery_map_url': map_url(customer.delivery_address), **{key: getattr(customer, key) for key in CustomerForm.Meta.fields if key != 'branch'},
+    return {'id': customer.pk, 'address_map_url': map_url(customer.address), 'delivery_map_url': map_url(customer.delivery_address),
+            'contact_people':[{key:getattr(person,key) for key in ('id','name','role','company','address','phone_numbers')} for person in customer.contact_people.all()],
+            **{key: getattr(customer, key) for key in CustomerForm.Meta.fields if key != 'branch'},
             'branch': {'id': customer.branch_id, 'name': customer.branch.name},
             'projects': [{'id': p.pk, 'name': p.name, 'status': p.status, 'stage': p.stage.name if p.stage else None, 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None} for p in customer.projects.select_related('stage').all()],
             'created_at': customer.created_at.isoformat(), 'updated_at': customer.updated_at.isoformat(),
@@ -112,7 +114,7 @@ def save(request, instance=None):
 def customers(request):
     if request.method == 'POST':
         return save(request)
-    rows = dates(request, Customer.objects.filter(organization=request.scope.organization).select_related('branch'), 'created_at__date')
+    rows = dates(request, Customer.objects.filter(organization=request.scope.organization).select_related('branch').prefetch_related('contact_people'), 'created_at__date')
     rows = filtered_branch(request, rows, 'branch_id')
     search = request.GET.get('search', '').strip()
     if search:

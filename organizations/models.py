@@ -60,6 +60,57 @@ class Customer(models.Model):
     def __str__(self):
         return f'{self.name} ({self.mobile})'
 
+class CustomerContact(models.Model):
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='contact_people')
+    name = models.CharField(max_length=200)
+    role = models.CharField(max_length=100, blank=True)
+    company = models.CharField(max_length=200, blank=True)
+    address = models.CharField(max_length=4096, blank=True)
+    phone_numbers = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ['name', 'pk']
+        constraints = [models.UniqueConstraint('customer', models.functions.Lower('name'), models.functions.Lower('role'), models.functions.Lower('company'), name='unique_customer_contact_identity')]
+
+    def clean(self):
+        from .customer_api import normalize_mobile
+        if not isinstance(self.phone_numbers, list) or len(self.phone_numbers)>20 or any(not isinstance(number,str) for number in self.phone_numbers):
+            raise ValidationError('Contact phone numbers must be a list of up to 20 mobiles.')
+        self.phone_numbers = list(dict.fromkeys(normalize_mobile(number) for number in self.phone_numbers))
+
+
+class ClientFollowUpRecord(models.Model):
+    organization = models.ForeignKey('Organization', on_delete=models.PROTECT)
+    branch = models.ForeignKey('Branch', on_delete=models.PROTECT)
+    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='client_followup_records')
+    company_name = models.CharField(max_length=200, blank=True)
+    address = models.CharField(max_length=4096, blank=True)
+    client_status = models.CharField(max_length=200, blank=True)
+    project_type = models.CharField(max_length=200, blank=True)
+    contacts = models.JSONField(default=list)
+    remarks = models.TextField(max_length=4000)
+    source_contact_text = models.TextField(max_length=2000, blank=True)
+    source_phone_text = models.TextField(max_length=1000, blank=True)
+    source_reference = models.CharField(max_length=100, blank=True)
+    followed_at = models.DateTimeField(null=True, blank=True)
+    scheduled_follow_up = models.OneToOneField('FollowUp', null=True, blank=True, on_delete=models.PROTECT, related_name='client_record')
+    import_fingerprint = models.CharField(max_length=64)
+    created_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='+')
+    updated_by = models.ForeignKey('User', null=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']
+        constraints = [models.UniqueConstraint(fields=['organization','branch','import_fingerprint'], name='unique_client_followup_import')]
+
+    def clean(self):
+        if self.customer_id and self.customer.organization_id!=self.organization_id:
+            raise ValidationError('Choose a customer in this organization.')
+        if self.branch_id and self.branch.organization_id!=self.organization_id:
+            raise ValidationError('Choose a branch in this organization.')
+
+
 class Inquiry(models.Model):
     SOURCES = [(value, value) for value in ['Showroom visit', 'Phone inquiry', 'Website / Social media', 'Employee reference', 'Employee site visit', 'Other']]
     STAGES = [(value, value) for value in ['New Inquiry', 'Contacted', 'Requirement Collected', 'Site Visit / Measurement', 'Quotation / Proposal', 'Follow-up / Negotiation', 'On Hold', 'Lost', 'Won']]
