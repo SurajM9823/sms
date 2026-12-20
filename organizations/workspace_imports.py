@@ -16,7 +16,7 @@ class TabularRow(dict):
         self.source_row = source_row
 
 
-def tabular_rows(upload, *, strict=False):
+def tabular_rows(upload, *, strict=False, grouped_projects=False):
     def headers_checked(headers):
         headers = [str(value or '').strip() for value in headers]
         if strict and (any(not value for value in headers) or len(set(headers)) != len(headers)):
@@ -26,6 +26,12 @@ def tabular_rows(upload, *, strict=False):
     filename = upload.name.lower()
     if filename.endswith('.csv'):
         text = upload.read().decode('utf-8-sig')
+        if grouped_projects:
+            from .project_grouped_import import grouped_project_rows
+            matrix=list(csv.reader(io.StringIO(text)))
+            grouped=grouped_project_rows(matrix,list(range(1,len(matrix)+1)))
+            if grouped is not None:
+                return grouped
         reader = csv.DictReader(io.StringIO(text))
         reader.fieldnames = headers_checked(reader.fieldnames or [])
         records = [TabularRow(row,number) for number,row in enumerate(reader,2)]
@@ -92,6 +98,11 @@ def tabular_rows(upload, *, strict=False):
 
     if not rows:
         return []
+    if grouped_projects:
+        from .project_grouped_import import grouped_project_rows
+        grouped=grouped_project_rows(rows,row_numbers)
+        if grouped is not None:
+            return grouped
     headers = headers_checked(rows[0])
     if strict and any(len(row) > len(headers) for row in rows[1:]):
         raise InvalidRequest('A worksheet row has more cells than column headings.')

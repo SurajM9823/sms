@@ -481,7 +481,7 @@ def import_records(scope, actor, records):
             number=getattr(raw,'source_row',number)
             try:
                 with transaction.atomic():
-                    row_warnings=[]
+                    row_warnings=list(getattr(raw,'import_warnings',[]))
                     pk,is_update=import_row(scope,actor,raw,seen,row_warnings)
                     ids.append(pk); updated+=int(is_update); created+=int(not is_update)
                     warnings.extend(f'Row {number}: {message}' for message in row_warnings)

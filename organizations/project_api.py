@@ -204,7 +204,7 @@ def import_projects(request):
     if upload.size > 10 * 1024 * 1024:
         raise InvalidRequest('Choose a file up to 10 MB.')
     try:
-        records=tabular_rows(upload, strict=True)
+        records=tabular_rows(upload, strict=True, grouped_projects=True)
         result=import_records(request.scope,request.user,records)
     except ImportFailure as error:
         return JsonResponse({'error':'Import failed. Everything was rolled back; no projects, employees, customers or linked records were changed.',
