@@ -147,10 +147,15 @@ def filtered_projects(request):
     for parameter, field in [('status', 'status'), ('type', 'project_type__name'), ('customer', 'customer_id'), ('stage', 'stage__name'), ('assigned_employee', 'assigned_employee_id')]:
         if request.GET.get(parameter):
             value = integer(request.GET[parameter], parameter) if parameter in ('customer', 'assigned_employee') else request.GET[parameter]
-            queryset = queryset.filter(**{field: value})
+            if parameter == 'assigned_employee':
+                queryset = queryset.filter(Q(assigned_employee_id=value)|Q(work_items__assigned_employee_id=value)|Q(work_items__assigned_employees__pk=value)).distinct()
+            else:
+                queryset = queryset.filter(**{field: value})
     if request.GET.get('search'):
         q = request.GET['search'].strip()
-        queryset = queryset.filter(Q(name__icontains=q) | Q(customer__name__icontains=q) | Q(customer__mobile__icontains=q))
+        from .models import CustomFormSubmission
+        form_projects = CustomFormSubmission.objects.filter(form__organization=request.scope.organization,branch__in=request.scope.branches,target_type='project').filter(Q(answers__text__icontains=q)|Q(form__name__icontains=q)).values('target_id')
+        queryset = queryset.filter(Q(name__icontains=q)|Q(customer__name__icontains=q)|Q(customer__mobile__icontains=q)|Q(site_address__icontains=q)|Q(notes__icontains=q)|Q(expected_items__icontains=q)|Q(expected_quantity__icontains=q)|Q(interested_materials__icontains=q)|Q(contacts__name__icontains=q)|Q(pk__in=form_projects)).distinct()
     return queryset
 
 @endpoint(['GET'])
@@ -158,72 +163,62 @@ def export_projects(request):
     require_project_manager(request.scope)
     queryset = filtered_projects(request)
     if request.GET.get('format') not in ('csv','xlsx','print'): raise InvalidRequest('Choose csv, xlsx or print.')
+    if request.GET.get('layout') == 'import':
+        from .project_spreadsheets import HEADERS, export_row, editable_data
+        if request.GET.get('template') == '1':
+            headers,records = HEADERS,[]
+        elif request.GET.get('format') == 'xlsx':
+            headers,records = editable_data(queryset)
+        else:
+            headers,records = HEADERS,(export_row(project) for project in queryset)
+        return export_response(request, 'Project import data', headers, records)
     data=[]
     for index, p in enumerate(queryset, 1):
         form_details = custom_form_details(p)
-        for row_index, (label, role) in enumerate([('Company Details','Company'),('Consultant Details','Consultant'),('Contractor Details','Contractor'),('Project Details',None)]):
-            contact = p.contacts.filter(role=role).first() if role else None
-            organization = p.organization
-            name = (contact.name if contact else '') or (organization.name if role == 'Company' else '') or (p.name if role is None else '')
-            address = (contact.address if contact else '') or (organization.address if role == 'Company' else '') or (p.site_address if role is None else '')
-            phone = (contact.mobile if contact else '') or (organization.phone if role == 'Company' else '') or (p.customer.mobile if role is None else '')
-            email = (contact.email if contact else '') or (organization.email if role == 'Company' else '')
-            contact_person = (contact.organization_name if contact else '') or (organization.name if role == 'Company' else '')
-            remarks = f'Phase: {p.stage.name if p.stage else "-"}; Status: {p.status}' if role is None else (contact.notes if contact else '')
-            customer = p.customer
-            data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name,expected_items_text(p),', '.join(p.interested_materials or []),p.estimated_value or '',customer.name,customer.mobile,p.stage.name if p.stage else '',p.status,remarks,form_details,p.expected_completion.isoformat() if p.expected_completion else ''))
+        from .project_spreadsheets import cell_parts
+        expected_parts = cell_parts(expected_items_text(p)) if request.GET.get('format') == 'xlsx' else [expected_items_text(p)]
+        form_parts = cell_parts(form_details) if request.GET.get('format') == 'xlsx' else [form_details]
+        interest_parts = cell_parts(', '.join(p.interested_materials or [])) if request.GET.get('format') == 'xlsx' else [', '.join(p.interested_materials or [])]
+        for part in range(max(len(expected_parts),len(form_parts),len(interest_parts))):
+            for row_index, (label, role) in enumerate([('Company Details','Company'),('Consultant Details','Consultant'),('Contractor Details','Contractor'),('Project Details',None)]):
+                contact = p.contacts.filter(role=role).first() if role else None
+                organization = p.organization
+                name = (contact.name if contact else '') or (organization.name if role == 'Company' else '') or (p.name if role is None else '')
+                address = (contact.address if contact else '') or (organization.address if role == 'Company' else '') or (p.site_address if role is None else '')
+                phone = (contact.mobile if contact else '') or (organization.phone if role == 'Company' else '') or (p.customer.mobile if role is None else '')
+                email = (contact.email if contact else '') or (organization.email if role == 'Company' else '')
+                contact_person = (contact.organization_name if contact else '') or (organization.name if role == 'Company' else '')
+                remarks = f'Phase: {p.stage.name if p.stage else "-"}; Status: {p.status}' if role is None else (contact.notes if contact else '')
+                customer = p.customer
+                data.append((index if row_index == 0 else '',p.created_at.date().isoformat() if row_index == 0 else '',label,name,address,contact_person,phone,email,p.name,expected_parts[part] if part<len(expected_parts) else '',interest_parts[part] if part<len(interest_parts) else '',p.estimated_value or '',customer.name,customer.mobile,p.stage.name if p.stage else '',p.status,remarks,form_parts[part] if part<len(form_parts) else '',p.expected_completion.isoformat() if p.expected_completion else ''))
     return export_response(request,'Master Project Report',['S.N.','Date','Particulars','Name','Address','Contact Person','Contact No.','E-Mail Address','Project','Expected','Interested','Total','Customer','Customer Contact No.','Phase','Status','Remarks','Custom form data','Deadline'],data,grouped_report=True)
 
 @endpoint(['POST'])
-@transaction.atomic
 def import_projects(request):
-    scope=request.scope; require_project_manager(scope); upload=request.FILES.get('file')
-    if not upload: raise InvalidRequest('Choose a CSV or Excel file.')
-    seed(scope)
-    try: records=tabular_rows(upload)
-    except (ValueError, UnicodeError, zipfile.BadZipFile, KeyError, IndexError, csv.Error, ET.ParseError): raise InvalidRequest('The uploaded file is invalid or unreadable.')
-    required={'Project name','Customer mobile'}
-    if not records: raise InvalidRequest('The file has no project rows.')
-    missing=required-set(records[0]);
-    if missing: raise InvalidRequest('Missing required columns: '+', '.join(sorted(missing)))
-    branch=scope.branches.filter(status='Active').first()
-    if not branch: raise InvalidRequest('No active branch is available.')
-    errors=[]; prepared=[]; seen=set()
-    for index,data in enumerate(records,2):
-        name=str(data.get('Project name','')).strip(); mobile=''.join(ch for ch in str(data.get('Customer mobile','')) if ch.isdigit())
-        customer=Customer.objects.filter(organization=scope.organization,mobile=mobile).first()
-        if not name: errors.append(f'Row {index}: Project name is required.')
-        if not customer: errors.append(f'Row {index}: Customer mobile {mobile or "(blank)"} was not found.')
-        type_name=str(data.get('Project type','')).strip(); stage_name=str(data.get('Phase','')).strip()
-        ptype=ProjectType.objects.filter(organization=scope.organization, name__iexact=type_name, active=True).first() if type_name else None
-        stage=ProjectStage.objects.filter(organization=scope.organization, name__iexact=stage_name, active=True).first() if stage_name else None
-        if type_name and not ptype: errors.append(f'Row {index}: Project type "{type_name}" was not found.')
-        if stage_name and not stage: errors.append(f'Row {index}: Phase "{stage_name}" was not found.')
-        try: value=Decimal(str(data.get('Estimated value','')).strip()) if str(data.get('Estimated value','')).strip() else None
-        except InvalidOperation: errors.append(f'Row {index}: Estimated value must be numeric.'); value=None
-        try: completion=parse_date(str(data.get('Expected completion','')).strip()) if str(data.get('Expected completion','')).strip() else None
-        except ValueError: completion=None
-        if data.get('Expected completion') and not completion: errors.append(f'Row {index}: Expected completion must be YYYY-MM-DD.')
-        if customer and Project.objects.filter(organization=scope.organization, customer=customer, name__iexact=name).exists(): errors.append(f'Row {index}: This project already exists for the customer.')
-        key=(customer.pk if customer else None, name.casefold())
-        if key in seen: errors.append(f'Row {index}: Duplicate project in this file.')
-        seen.add(key)
-        if value is not None and (not value.is_finite() or value < 0 or value >= Decimal('1000000000000') or value.as_tuple().exponent < -2): errors.append(f'Row {index}: Estimated value must be a non-negative amount with at most two decimal places.')
-        if (str(data.get('Status','')).strip() or 'Planned') not in dict(Project.STATUS): errors.append(f'Row {index}: Invalid status.')
-        payload = {'name': name, 'customer': customer.pk if customer else '', 'branch': branch.pk, 'project_type': ptype.pk if ptype else '', 'stage': stage.pk if stage else '', 'site_address': str(data.get('Site address','')).strip(), 'expected_quantity': str(data.get('Expected quantity','')).strip(), 'quantity_unit': str(data.get('Quantity unit','')).strip(), 'estimated_value': str(data.get('Estimated value','')).strip(), 'currency': str(data.get('Currency','')).strip() or 'NPR', 'expected_completion': str(data.get('Expected completion','')).strip(), 'status': str(data.get('Status','')).strip() or 'Planned', 'notes': str(data.get('Notes','')).strip(), 'interested_materials': []}
-        form = ProjectForm(payload, scope=scope)
-        if not form.is_valid():
-            for field, messages in form.errors.items(): errors.append(f'Row {index}: {field}: {" ".join(messages)}')
-        prepared.append(form)
-    if errors: return JsonResponse({'error':'Import validation failed. No projects were created.','row_errors':errors},status=400)
-    created=[]
-    for form in prepared:
-        project = form.save(commit=False)
-        project.organization = scope.organization
-        project.created_by = request.user
-        project.save()
-        created.append(project)
-    return JsonResponse({'created':len(created),'ids':[x.pk for x in created]},status=201)
+    from .project_spreadsheets import import_records, ImportFailure
+    import logging
+    require_project_manager(request.scope)
+    upload=request.FILES.get('file')
+    if not upload:
+        raise InvalidRequest('Choose a CSV or Excel file.')
+    if upload.size > 10 * 1024 * 1024:
+        raise InvalidRequest('Choose a file up to 10 MB.')
+    try:
+        records=tabular_rows(upload, strict=True)
+        result=import_records(request.scope,request.user,records)
+    except ImportFailure as error:
+        return JsonResponse({'error':'Import failed. Everything was rolled back; no projects, employees, customers or linked records were changed.',
+                             'row_errors':error.errors},status=400)
+    except (ValueError, UnicodeError, zipfile.BadZipFile, KeyError, IndexError, csv.Error, ET.ParseError) as error:
+        return JsonResponse({'error':'Import failed. Everything was rolled back.',
+                             'row_errors':['Invalid spreadsheet or data format. Download the current template and consult the import guide.']},status=400)
+    except InvalidRequest:
+        raise
+    except Exception:
+        logging.getLogger(__name__).exception('Project spreadsheet import rolled back')
+        return JsonResponse({'error':'Import failed while saving. Everything was rolled back. Retry or contact your administrator.',
+                             'row_errors':['No changes from this upload were saved.']},status=400)
+    return JsonResponse(result,status=201)
 
 @endpoint(['GET','POST'])
 def projects(request):
