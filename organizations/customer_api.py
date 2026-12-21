@@ -89,7 +89,7 @@ def serialize(customer, scope):
             'branch': {'id': customer.branch_id, 'name': customer.branch.name},
             'projects': [{'id': p.pk, 'name': p.name, 'status': p.status, 'stage': p.stage.name if p.stage else None, 'estimated_value': str(p.estimated_value) if p.estimated_value is not None else None} for p in customer.projects.select_related('stage').all()],
             'created_at': customer.created_at.isoformat(), 'updated_at': customer.updated_at.isoformat(),
-            'can_edit': scope.owner or customer.branch_id == scope.branch_id}
+            'can_edit': scope.has_permission('manage_sales', customer.branch_id)}
 
 
 def save(request, instance=None):
@@ -100,6 +100,7 @@ def save(request, instance=None):
         data.setdefault('customer_type', 'Homeowner')
         data.setdefault('status', 'Active')
     form = valid(CustomerForm(data, instance=instance, scope=request.scope))
+    request.scope.require_permission('manage_sales', form.cleaned_data['branch'].pk)
     try:
         with transaction.atomic():
             customer = form.save()
@@ -112,7 +113,7 @@ def save(request, instance=None):
 def customers(request):
     if request.method == 'POST':
         return save(request)
-    rows = dates(request, Customer.objects.filter(organization=request.scope.organization).select_related('branch'), 'created_at__date')
+    rows = dates(request, Customer.objects.filter(organization=request.scope.organization, branch__in=request.scope.branches).select_related('branch'), 'created_at__date')
     rows = filtered_branch(request, rows, 'branch_id')
     search = request.GET.get('search', '').strip()
     if search:
@@ -133,10 +134,7 @@ def customers(request):
 
 @endpoint(['GET', 'PATCH'])
 def customer_detail(request, pk):
-    customer = get_object_or_404(Customer.objects.select_related('branch'), pk=pk, organization=request.scope.organization)
+    customer = get_object_or_404(Customer.objects.select_related('branch'), pk=pk, organization=request.scope.organization, branch__in=request.scope.branches)
     if request.method == 'GET':
         return JsonResponse(serialize(customer, request.scope))
-    # Shared discovery does not grant branch staff ownership-transfer/edit powers.
-    if not request.scope.owner and customer.branch_id != request.scope.branch_id:
-        raise PermissionDenied
     return save(request, customer)

@@ -160,8 +160,8 @@ def dashboard(request):
         repeat=data['sales'].order_by().values('customer_id').annotate(count=Count('pk')).filter(count__gt=1).count()
         return JsonResponse({'recent':[customer_record(row) for row in rows.filter(created_at__date__range=(start,end)).order_by('-created_at')[:8]],'active':[customer_record(row) for row in rows.filter(activity_count__gt=0).order_by('-activity_count','pk')[:8]],'repeat_customers':repeat,'lost_opportunities':period('inquiries').filter(status='Lost').count(),'multiple_inquiries':rows.filter(inquiry_count__gt=1).count()})
     if section=='communications':
-        result={'sms_available':scope.owner}
-        if scope.owner:
+        result={'sms_available':scope.has_permission('view_sms')}
+        if scope.has_permission('view_sms'):
             messages=period('sms');campaigns=SmsCampaign.objects.filter(organization=scope.organization,created_at__date__range=(start,end))
             if request.GET.get('branch','all')!='all':campaigns=campaigns.filter(branch_id=int(request.GET['branch']))
             result.update(statuses=count_groups(messages,'status'),total=messages.count(),campaigns=[{'id':row.pk,'title':row.name if hasattr(row,'name') else f'Campaign #{row.pk}','created_at':row.created_at.isoformat(),'url':'/sms/history'} for row in campaigns.order_by('-pk')[:5]],delivery_rate=None)
@@ -189,7 +189,7 @@ def dashboard(request):
             rows=period('visits') if metric=='customer_activities' else data[which]
             if metric=='customer_projects':rows=rows.filter(status='Active')
         elif metric=='sms':
-            scope.require_owner();rows=period('sms')
+            scope.require_permission('view_sms');rows=period('sms')
             if request.GET.get('status'):rows=rows.filter(status=request.GET['status'])
         elif metric in ('projects','active_projects','completed_projects'):
             rows=period('projects');which='projects'
@@ -264,7 +264,7 @@ def dashboard(request):
             documents=documents.filter(uploaded_by_id__in=employees.values('user_id'));forms=forms.filter(created_by_id__in=employees.values('user_id'))
         add(documents.order_by('-created_at')[:100],'Documents',lambda r:event(f'document:{r.pk}','Document uploaded',r.original_name,work_api.name(r.uploaded_by),r.created_at,'/documents','Documents'))
         add(forms.order_by('-created_at')[:100],'Forms',lambda r:event(f'form:{r.pk}','Form submitted',r.form.name,work_api.name(r.created_by),r.created_at,f'/forms/submissions/{r.pk}','Forms'))
-        if scope.owner:
+        if scope.has_permission('view_sms'):
             campaigns=SmsCampaign.objects.filter(organization=scope.organization,created_at__date__range=(start,end)).select_related('created_by')
             if branch!='all':campaigns=campaigns.filter(branch_id=int(branch))
             if request.GET.get('employee') not in (None,'','all') or request.GET.get('department'):campaigns=campaigns.filter(created_by_id__in=employees.values('user_id'))

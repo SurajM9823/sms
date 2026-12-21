@@ -17,9 +17,7 @@ DEFAULT_TYPES = ['Residential', 'Commercial', 'Renovation', 'Other']
 DEFAULT_STAGES = ['Planning', 'Design', 'Measurement', 'Quotation', 'Execution', 'Completed']
 
 def require_project_manager(scope):
-    if not scope.owner and not scope.manage_employees:
-        from django.core.exceptions import PermissionDenied
-        raise PermissionDenied
+    scope.require_permission('manage_projects')
 
 def seed(scope):
     for name in DEFAULT_TYPES:

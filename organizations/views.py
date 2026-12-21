@@ -1,44 +1,84 @@
 from functools import wraps
+
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.db.models import Q
 from django.shortcuts import redirect, render
+
 from .forms import OrganizationForm, BranchForm
-from .models import Organization
+from .models import Organization, OrganizationAccess
+
 
 def organization_access(view):
     @login_required
     @wraps(view)
     def wrapped(request, *args, **kwargs):
-        if not request.user.is_organization_user:
+        from .organization_access import selected_organization
+        from .workspace_api import Scope
+        try:
+            scope = Scope(request.user, selected_organization(request))
+        except PermissionDenied:
+            scope = None
+        if scope and scope.has_permission('manage_organization', organization=True):
+            request.organization_scope = scope
+        elif not (request.user.is_organization_user and not request.user.owned_organizations.exists()):
             raise PermissionDenied('Organization access is required.')
+        else:
+            request.organization_scope = None
+        return view(request, *args, **kwargs)
+    return wrapped
+
+
+def branch_access(view):
+    @login_required
+    @wraps(view)
+    def wrapped(request, *args, **kwargs):
+        from .organization_access import selected_organization
+        from .workspace_api import Scope
+        scope = Scope(request.user, selected_organization(request))
+        if not scope.has_permission('manage_branches', organization=True):
+            raise PermissionDenied('Branch management access is required.')
+        request.organization_scope = scope
         return view(request, *args, **kwargs)
     return wrapped
 
 @login_required
 def dashboard(request):
-    if not request.user.is_organization_user and not request.user.branch_id:
+    from .organization_access import available_organizations, selected_organization
+    if not available_organizations(request.user).exists():
+        if request.user.is_organization_user and not request.user.owned_organizations.exists():
+            return redirect('organization_edit')
         raise PermissionDenied('Organization access is required.')
-    if request.user.branch_id:
+    owned = request.user.owned_organizations.exists()
+    if request.user.branch_id and not owned and not request.user.is_superuser:
         return redirect('branch_detail', pk=request.user.branch_id)
-    organization = Organization.objects.filter(owner=request.user).first()
+    from .workspace_api import Scope
+    scope = Scope(request.user, selected_organization(request))
+    if not scope.has_permission('view_organization'):
+        raise PermissionDenied('Organization access is required.')
+    organization = scope.organization
     return render(request, 'organizations/dashboard.html', {'organization': organization})
 
 @organization_access
 def organization_edit(request):
-    organization = Organization.objects.filter(owner=request.user).first()
+    scope = getattr(request, 'organization_scope', None)
+    organization = scope.organization if scope else Organization.objects.filter(owner=request.user).first()
+    is_new = organization is None
     form = OrganizationForm(request.POST if request.method == 'POST' else None, instance=organization)
     if request.method == 'POST' and form.is_valid():
         organization = form.save(commit=False)
-        organization.owner = request.user
+        if is_new:
+            organization.owner = request.user
         organization.save()
         messages.success(request, 'Organization saved successfully.')
         return redirect('dashboard')
     return render(request, 'organizations/form.html', {'form': form, 'title': 'Organization details'})
 
-@organization_access
+@branch_access
 def branch_create(request):
-    organization = Organization.objects.filter(owner=request.user).first()
+    scope = getattr(request, 'organization_scope', None)
+    organization = scope.organization if scope else Organization.objects.filter(owner=request.user).first()
     if organization is None:
         messages.info(request, 'Create your organization before adding branches.')
         return redirect('organization_edit')
@@ -60,10 +100,9 @@ from .forms import BranchUserForm
 
 def accessible_branch(request, pk):
     branch = get_object_or_404(Branch, pk=pk)
-    owner = branch.organization.owner_id == request.user.pk and request.user.is_organization_user
-    manager = (request.user.branch_id == branch.pk and request.user.role_id
-               and request.user.role.organization_id == branch.organization_id
-               and request.user.role.can_manage_users)
+    owner = branch.organization.owner_id == request.user.pk or request.user.is_superuser
+    access = OrganizationAccess.objects.filter(user=request.user, organization=branch.organization)
+    manager = owner or access.filter(permission__in=['manage_employees', 'manage_branches']).filter(Q(branch__isnull=True) | Q(branch=branch)).exists()
     if not (owner or manager):
         raise PermissionDenied('Branch management access is required.')
     return branch
@@ -72,9 +111,10 @@ def accessible_branch(request, pk):
 @login_required
 def branch_detail(request, pk):
     branch = get_object_or_404(Branch, pk=pk)
-    if request.user.branch_id != branch.pk and branch.organization.owner_id != request.user.pk:
+    branch_access = OrganizationAccess.objects.filter(user=request.user, organization=branch.organization, permission='view_organization').filter(Q(branch__isnull=True) | Q(branch=branch)).exists()
+    if branch.organization.owner_id != request.user.pk and not request.user.is_superuser and not branch_access:
         raise PermissionDenied('Branch access is required.')
-    can_manage = bool((branch.organization.owner_id == request.user.pk and request.user.is_organization_user) or (request.user.branch_id == branch.pk and request.user.role_id and request.user.role.organization_id == branch.organization_id and request.user.role.can_manage_users))
+    can_manage = bool(request.user.is_superuser or branch.organization.owner_id == request.user.pk or OrganizationAccess.objects.filter(user=request.user, organization=branch.organization, permission__in=['manage_employees', 'manage_branches']).filter(Q(branch__isnull=True) | Q(branch=branch)).exists())
     members = branch.users.select_related('role', 'employee__designation')
     if not can_manage:
         members = members.filter(pk=request.user.pk)

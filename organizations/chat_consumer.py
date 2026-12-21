@@ -165,4 +165,4 @@ class EmployeeChatConsumer(AsyncJsonWebsocketConsumer):
             pk=conversation_id,
             organization=scope.organization,
         ).first()
-        return conversation is not None and not scope.read_only and can_access_chat_conversation(scope, conversation)
+        return conversation is not None and scope.has_permission('manage_chat') and can_access_chat_conversation(scope, conversation)

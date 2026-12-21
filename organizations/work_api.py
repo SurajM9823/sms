@@ -2,6 +2,7 @@
 import hashlib
 import json
 from datetime import datetime, time, timedelta
+
 from django import forms
 from django.db import transaction
 from django.db.models import F, Q
@@ -9,6 +10,7 @@ from django.http import JsonResponse, FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.dateparse import parse_date
+
 from .models import WorkItem, WorkEvent, WorkAttachment, Customer, Inquiry, Project, CustomerActivity, ProjectActivity, ProductCategory, FollowUp
 from .visit_forms import meeting_data, people_text
 from .workspace_api import endpoint, body, valid, paginate, integer, filtered_branch, dates, InvalidRequest
@@ -22,13 +24,13 @@ def name(user):
 def rows(scope):
     result = WorkItem.objects.filter(organization=scope.organization, branch__in=scope.branches).select_related(
         'customer', 'branch', 'project', 'assigned_employee__user', 'created_by').prefetch_related('assigned_employees__user', 'categories')
-    if not scope.manage_employees:
+    if not scope.has_permission('manage_work'):
         result = result.filter(Q(assigned_employee__user=scope.user) | Q(assigned_employees__user=scope.user)).distinct()
     return result
 
 
 def serialize(row, scope, detail=False):
-    manager = scope.manage_employees
+    manager = scope.has_permission('manage_work')
     own = row.assigned_employee.user_id == scope.user.pk or any(e.user_id == scope.user.pk for e in row.assigned_employees.all())
     actions = []
     if row.status in ('Assigned', 'Returned') and (own or manager): actions.append('start')
@@ -109,11 +111,11 @@ class WorkForm(forms.ModelForm):
         if inquiry and customer and inquiry.customer_id != customer.pk: self.add_error('inquiry', 'Inquiry must belong to the selected customer.')
         if inquiry and branch and inquiry.branch_id != branch.pk: self.add_error('inquiry', 'Inquiry must belong to the selected branch.')
         if employee and branch and employee.user.branch_id != branch.pk: self.add_error('assigned_employee', 'Choose an active employee in this branch.')
-        if employee and not self.scope.manage_employees and employee.user_id != self.scope.user.pk:
+        if employee and not self.scope.has_permission('manage_work') and employee.user_id != self.scope.user.pk:
             self.add_error('assigned_employee', 'You can register work only for yourself.')
         participants = list(data.get('assigned_employees', []))
         if branch and any(e.user.branch_id != branch.pk for e in participants): self.add_error('assigned_employees', 'Choose employees from the selected branch.')
-        if not self.scope.manage_employees and any(e.user_id != self.scope.user.pk for e in participants): self.add_error('assigned_employees', 'Only a manager can assign other employees.')
+        if not self.scope.has_permission('manage_work') and any(e.user_id != self.scope.user.pk for e in participants): self.add_error('assigned_employees', 'Only a manager can assign other employees.')
         return data
 
 
@@ -261,7 +263,7 @@ def calendar(request):
     )
     events = []
     for row in work_items:
-        can_change_schedule = scope.manage_employees and row.status not in ('Approved', 'Cancelled')
+        can_change_schedule = scope.has_permission('manage_work') and row.status not in ('Approved', 'Cancelled')
         events.append({
             'id': f'work-{row.pk}', 'record_type': 'work', 'record_id': row.pk,
             'title': row.title, 'work_type': row.work_type, 'start': row.due_at.isoformat(),
@@ -308,7 +310,7 @@ def site_visits(request):
     scope = request.scope
     result = CustomerActivity.objects.filter(customer__organization=scope.organization, branch__in=scope.branches,
         activity_type__in=['Site visit', 'Measurement', 'Meeting']).select_related('customer', 'branch', 'recorded_by', 'work_item__project', 'work_item__assigned_employee__user').prefetch_related('work_item__assigned_employees__user', 'work_item__categories', 'work_item__attachments')
-    if not scope.manage_employees: result = result.filter(Q(recorded_by=request.user) | Q(work_item__assigned_employee__user=request.user) | Q(work_item__assigned_employees__user=request.user)).distinct()
+    if not scope.has_permission('manage_work'): result = result.filter(Q(recorded_by=request.user) | Q(work_item__assigned_employee__user=request.user) | Q(work_item__assigned_employees__user=request.user)).distinct()
     result = dates(request, filtered_branch(request, result, 'branch_id'), 'occurred_at__date')
     for key, field in [('customer', 'customer_id'), ('project', 'work_item__project_id'), ('employee', 'work_item__assigned_employee_id'), ('status', 'work_item__status')]:
         if request.GET.get(key) and request.GET[key] != 'all':

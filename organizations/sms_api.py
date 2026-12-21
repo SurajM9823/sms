@@ -30,8 +30,8 @@ def settings(request):
     scope = request.scope
     gateway = SmsGateway.objects.filter(organization=scope.organization).first()
     if request.method == 'GET':
-        return JsonResponse(gateway_data(gateway, scope.owner, scope.organization, request.scope.branch))
-    scope.require_owner()
+        return JsonResponse(gateway_data(gateway, scope.has_permission('manage_sms', organization=True), scope.organization, request.scope.branch))
+    scope.require_permission('manage_sms', organization=True)
     data = body(request)
     if set(data) - {'sender_id', 'token', 'clear_token', 'enabled'}:
         raise InvalidRequest('Unsupported SMS setting. Sparrow uses a fixed HTTPS endpoint.')
@@ -68,7 +68,7 @@ def settings(request):
 
 @endpoint(['POST'])
 def check_credits(request):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     gateway = SmsGateway.objects.filter(organization=request.scope.organization).first()
     token = credentials(gateway)
     try:
@@ -85,14 +85,14 @@ def attempt_data(attempt):
 
 @endpoint(['GET'])
 def attempts(request):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     return paginate(request, SmsTestAttempt.objects.filter(organization=request.scope.organization), attempt_data)
 
 
 @endpoint(['POST'])
 def test_send(request):
     scope = request.scope
-    scope.require_owner()
+    scope.require_permission('manage_sms', organization=True)
     data = body(request)
     mobile, text = data.get('recipient'), data.get('message')
     if not isinstance(mobile, str):

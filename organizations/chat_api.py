@@ -100,6 +100,7 @@ def conversations(request):
             'results': [conversation_data(row, request.user) for row in rows[:100]],
         })
 
+    scope.require_permission('manage_chat')
     data = body(request)
     kind = data.get('kind')
     people = {person['id'] for person in available_users(scope)}
@@ -166,6 +167,7 @@ def messages(request, pk):
             'next_before': rows[0].pk if rows and has_more else None,
         })
 
+    request.scope.require_permission('manage_chat')
     if request.content_type and request.content_type.startswith('multipart/form-data'):
         content = request.POST.get('content', '')
         files = request.FILES.getlist('files')

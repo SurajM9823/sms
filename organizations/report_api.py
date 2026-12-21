@@ -65,7 +65,7 @@ def scoped_period(request, key, queryset):
 
 
 def summary(request, datasets):
-    rows = {key: scoped_period(request, key, value) for key, value in datasets.items() if key != 'sms' or request.scope.owner}
+    rows = {key: scoped_period(request, key, value) for key, value in datasets.items() if key != 'sms' or request.scope.has_permission('view_sms')}
     def distribution(key, field):
         return [{'label': row[field], 'count': row['count']} for row in rows[key].order_by().values(field).annotate(count=Count('pk', distinct=True))]
     now = timezone.now()
@@ -84,7 +84,7 @@ def summary(request, datasets):
               'distributions': {'Inquiry stages': stages, 'Project status': distribution('projects', 'status'),
                                 'Work status': distribution('work', 'status'), 'Follow-up status': distribution('followups', 'status')},
               'project_estimates': [{'currency': row['currency'], 'value': str(row['total'] or 0)} for row in rows['projects'].order_by().values('currency').annotate(total=Sum('estimated_value'))]}
-    if request.scope.owner:
+    if request.scope.has_permission('view_sms'):
         result['sms'] = rows['sms'].count()
         result['distributions']['SMS status'] = distribution('sms', 'status')
     return result, rows
@@ -213,8 +213,9 @@ def filter_options(section, queryset):
 @endpoint(['GET'])
 def reports(request):
     section=request.GET.get('section','overview')
+    request.scope.require_permission('view_reports')
     datasets=bases(request.scope)
-    if section=='sms' and not request.scope.owner: raise PermissionDenied
+    if section=='sms': request.scope.require_permission('view_sms')
     # Validate dates even for an empty dataset/overview.
     totals, period_rows=summary(request,datasets)
     if section in ('overview','branchwise'):

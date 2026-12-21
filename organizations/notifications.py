@@ -25,11 +25,10 @@ def serialize(row):
 
 
 def supervisors(branch):
-    return User.objects.filter(Q(pk=branch.organization.owner_id, is_organization_user=True) |
-        Q(branch=branch, role__organization=branch.organization, role__can_manage_users=True) |
-        Q(group_memberships__group_id=branch.organization.group_id, group_memberships__role='admin', group_memberships__group_id__isnull=False) |
-        Q(organization_access__organization=branch.organization, organization_access__role='admin') |
-        Q(organization_access__organization=branch.organization, organization_access__branch=branch, organization_access__role='manager'), is_active=True).distinct()
+    return User.objects.filter(Q(pk=branch.organization.owner_id) |
+        Q(organization_access__organization=branch.organization, organization_access__permission__in=['manage_organization', 'manage_access']) |
+        (Q(organization_access__organization=branch.organization, organization_access__permission__in=['manage_employees', 'manage_leave']) &
+         (Q(organization_access__branch__isnull=True) | Q(organization_access__branch=branch))), is_active=True).distinct()
 
 
 @transaction.atomic
@@ -38,9 +37,7 @@ def emit(organization, recipients, key, kind, title, body, url, actor_id=None):
     # Validate tenant and active branch again, including callers using explicit IDs.
     ids = [getattr(u, 'pk', u) for u in recipients]
     users = User.objects.filter(pk__in=ids, is_active=True).filter(
-        Q(pk=organization.owner_id, is_organization_user=True) |
-        Q(branch__organization=organization, branch__status='Active') |
-        Q(group_memberships__group_id=organization.group_id, group_memberships__group_id__isnull=False) |
+        Q(pk=organization.owner_id) |
         Q(organization_access__organization=organization, organization_access__branch__isnull=True) |
         Q(organization_access__organization=organization, organization_access__branch__status='Active')).distinct()
     for user in users:

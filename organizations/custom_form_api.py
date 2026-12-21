@@ -20,21 +20,42 @@ def form_rows(scope): return CustomForm.objects.filter(organization=scope.organi
 
 
 def submissions(scope):
-    rows=CustomFormSubmission.objects.filter(form__organization=scope.organization,branch__in=scope.branches).select_related('form_version','branch','created_by','updated_by','form').prefetch_related('files')
-    if not scope.manage_employees:
-        rows=rows.filter(Q(created_by=scope.user)|Q(target_type='work',target_id__in=work_api.rows(scope).values('pk')))
+    rows = (
+        CustomFormSubmission.objects.filter(form__organization=scope.organization, branch__in=scope.branches)
+        .select_related("form_version", "branch", "created_by", "updated_by", "form")
+        .prefetch_related("files")
+    )
+    if not scope.has_permission("manage_forms"):
+        rows = rows.filter(
+            Q(created_by=scope.user) | Q(target_type="work", target_id__in=work_api.rows(scope).values("pk"))
+        )
     return rows
 
 
-def form_data(row,scope,detail=False):
-    result={'id':row.pk,'name':row.name if scope.owner or not row.published else row.published.schema['name'],'target':row.target,'active':row.active,'revision':row.revision,
-        'published_version':row.published_id,'published_number':row.published.number if row.published else None,
-        'field_count':len((row.published.schema if row.published else row.draft).get('fields',[])),
-        'updated_at':row.updated_at.isoformat(),'can_design':scope.owner,'draft_changes':bool(scope.owner and row.published and row.draft!=row.published.schema)}
+def form_data(row, scope, detail=False):
+    can_design = scope.has_permission("manage_forms", organization=True)
+    result = {
+        "id": row.pk,
+        "name": row.name if can_design or not row.published else row.published.schema["name"],
+        "target": row.target,
+        "active": row.active,
+        "revision": row.revision,
+        "published_version": row.published_id,
+        "published_number": row.published.number if row.published else None,
+        "field_count": len((row.published.schema if row.published else row.draft).get("fields", [])),
+        "updated_at": row.updated_at.isoformat(),
+        "can_design": can_design,
+        "draft_changes": bool(can_design and row.published and row.draft != row.published.schema),
+    }
     if detail:
-        result.update(schema=row.published.schema if row.published else None,
-            draft=row.draft if scope.owner else None,
-            versions=[{'id':version.pk,'number':version.number,'published_at':version.published_at.isoformat()} for version in row.versions.all()])
+        result.update(
+            schema=row.published.schema if row.published else None,
+            draft=row.draft if can_design else None,
+            versions=[
+                {"id": version.pk, "number": version.number, "published_at": version.published_at.isoformat()}
+                for version in row.versions.all()
+            ],
+        )
     return result
 
 
@@ -42,7 +63,7 @@ def form_data(row,scope,detail=False):
 def form_list(request):
     scope=request.scope
     if request.method=='POST':
-        scope.require_owner();data=body(request)
+        scope.require_permission('manage_forms', organization=True);data=body(request)
         schema=clean_schema(data.get('schema',{}))
         row=CustomForm.objects.create(organization=scope.organization,name=schema['name'],target=schema['target'],draft=schema,created_by=request.user)
         return JsonResponse(form_data(row,scope,True),status=201)
@@ -56,7 +77,7 @@ def form_list(request):
     if state=='Published': rows=rows.filter(published__isnull=False,active=True)
     if state=='Archived': rows=rows.filter(active=False)
     response=paginate(request,rows,lambda row:form_data(row,scope))
-    content=json.loads(response.content);content.update(types=TYPES,targets=TARGETS,can_design=scope.owner)
+    content=json.loads(response.content);content.update(types=TYPES,targets=TARGETS,can_design=scope.has_permission('manage_forms', organization=True))
     return JsonResponse(content)
 
 
@@ -64,7 +85,7 @@ def form_list(request):
 def form_detail(request,pk):
     row=get_object_or_404(form_rows(request.scope),pk=pk)
     if request.method=='GET': return JsonResponse(form_data(row,request.scope,True))
-    request.scope.require_owner();data=body(request)
+    request.scope.require_permission('manage_forms', organization=True);data=body(request)
     revision=integer(data.get('revision'),'revision',minimum=0)
     action=data.get('action','save')
     if action not in ('save','publish','archive','restore'): raise InvalidRequest('Choose save, publish, archive or restore.')
@@ -121,17 +142,60 @@ def file_data(row):
     return {'id':row.pk,'name':row.name,'size':row.size,'content_type':row.content_type,'url':f'/api/workspace/custom-form-files/{row.pk}/?workspace_organization={row.branch.organization_id}'}
 
 
-def response_data(row,scope,detail=False):
-    result={'id':row.pk,'form':row.form_version.schema['name'],'form_id':row.form_id,'version':row.form_version.number,
-        'branch':row.branch.name,'target':row.target_label,'target_id':row.target_id,'target_type':row.target_type,
-        'created_by':work_api.name(row.created_by),'created_at':row.created_at.isoformat(),'updated_at':row.updated_at.isoformat(),
-        'revision':row.revision,'form_version_id':row.form_version_id,'values':row.values,'files':[file_data(file) for file in row.files.all()],
-        'can_edit':scope.manage_employees or row.created_by_id==scope.user.pk}
+def response_data(row, scope, detail=False):
+    result = {
+        "id": row.pk,
+        "form": row.form_version.schema["name"],
+        "form_id": row.form_id,
+        "version": row.form_version.number,
+        "branch": row.branch.name,
+        "target": row.target_label,
+        "target_id": row.target_id,
+        "target_type": row.target_type,
+        "created_by": work_api.name(row.created_by),
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
+        "revision": row.revision,
+        "form_version_id": row.form_version_id,
+        "values": row.values,
+        "files": [file_data(file) for file in row.files.all()],
+        "can_edit": scope.has_permission("manage_forms", row.branch_id) or row.created_by_id == scope.user.pk,
+    }
     if detail:
-        result.update(schema=row.form_version.schema,branch_id=row.branch_id,
-            history=[{'id':h.pk,'values':h.values,'reason':h.reason,'actor':work_api.name(h.actor),'created_at':h.created_at.isoformat()} for h in row.history.select_related('actor').order_by('pk')])
-        source=target_rows(scope,row.target_type).filter(pk=row.target_id).first() if row.target_type!='general' else None
-        result['target_url']=(f'/customers/{source.pk}' if row.target_type=='customer' else f'/customers/{source.customer_id}/inquiries' if row.target_type=='inquiry' else f'/customers/{source.customer_id}/sales' if row.target_type=='sale' else f'/projects/{source.pk}' if row.target_type=='project' else f'/work/{source.pk}') if source else None
+        result.update(
+            schema=row.form_version.schema,
+            branch_id=row.branch_id,
+            history=[
+                {
+                    "id": h.pk,
+                    "values": h.values,
+                    "reason": h.reason,
+                    "actor": work_api.name(h.actor),
+                    "created_at": h.created_at.isoformat(),
+                }
+                for h in row.history.select_related("actor").order_by("pk")
+            ],
+        )
+        source = (
+            target_rows(scope, row.target_type).filter(pk=row.target_id).first()
+            if row.target_type != "general"
+            else None
+        )
+        result["target_url"] = (
+            (
+                f"/customers/{source.pk}"
+                if row.target_type == "customer"
+                else f"/customers/{source.customer_id}/inquiries"
+                if row.target_type == "inquiry"
+                else f"/customers/{source.customer_id}/sales"
+                if row.target_type == "sale"
+                else f"/projects/{source.pk}"
+                if row.target_type == "project"
+                else f"/work/{source.pk}"
+            )
+            if source
+            else None
+        )
     return result
 
 
@@ -202,25 +266,35 @@ def response_list(request,pk):
     return JsonResponse(response_data(submissions(request.scope).get(pk=row.pk),request.scope,True),status=201)
 
 
-@endpoint(['GET','POST'])
-def response_detail(request,pk):
-    row=get_object_or_404(submissions(request.scope),pk=pk)
-    if request.method=='GET': return JsonResponse(response_data(row,request.scope,True))
-    if not (request.scope.manage_employees or row.created_by_id==request.user.pk):
+@endpoint(["GET", "POST"])
+def response_detail(request, pk):
+    row = get_object_or_404(submissions(request.scope), pk=pk)
+    if request.method == "GET":
+        return JsonResponse(response_data(row, request.scope, True))
+    if not (request.scope.has_permission("manage_forms", row.branch_id) or row.created_by_id == request.user.pk):
         from django.core.exceptions import PermissionDenied
+
         raise PermissionDenied
-    data=body(request);revision=integer(data.get('revision'),'revision',minimum=0)
-    reason=forms.CharField(max_length=1000).clean(data.get('reason'))
-    values=clean_answers(row.form_version.schema,data.get('values'))
-    file_ids=validate_files(request.scope,row.form,row.branch,row.form_version,values,row)
+    data = body(request)
+    revision = integer(data.get("revision"), "revision", minimum=0)
+    reason = forms.CharField(max_length=1000).clean(data.get("reason"))
+    values = clean_answers(row.form_version.schema, data.get("values"))
+    file_ids = validate_files(request.scope, row.form, row.branch, row.form_version, values, row)
     with transaction.atomic():
-        if not CustomFormSubmission.objects.filter(pk=row.pk,revision=revision).update(values=values,revision=F('revision')+1,updated_by=request.user,updated_at=timezone.now()):
-            raise InvalidRequest('This submission changed. Reload before saving.')
-        if CustomFormFile.objects.filter(Q(submission__isnull=True)|Q(submission=row),pk__in=file_ids).update(submission=row)!=len(file_ids):
-            raise InvalidRequest('A selected file was already used. Reload before saving.')
-        save_answers(row,values)
-        CustomFormRevision.objects.create(submission=row,values=values,reason=reason,actor=request.user)
-    return JsonResponse(response_data(submissions(request.scope).get(pk=row.pk),request.scope,True))
+        if not CustomFormSubmission.objects.filter(pk=row.pk, revision=revision).update(
+            values=values,
+            revision=F("revision") + 1,
+            updated_by=request.user,
+            updated_at=timezone.now(),
+        ):
+            raise InvalidRequest("This submission changed. Reload before saving.")
+        if CustomFormFile.objects.filter(Q(submission__isnull=True) | Q(submission=row), pk__in=file_ids).update(
+            submission=row
+        ) != len(file_ids):
+            raise InvalidRequest("A selected file was already used. Reload before saving.")
+        save_answers(row, values)
+        CustomFormRevision.objects.create(submission=row, values=values, reason=reason, actor=request.user)
+    return JsonResponse(response_data(submissions(request.scope).get(pk=row.pk), request.scope, True))
 
 
 @endpoint(['POST'])
@@ -317,7 +391,7 @@ def report_filters(request,rows,schema):
 def report(request,pk):
     form=get_object_or_404(form_rows(request.scope),pk=pk)
     if request.method=='POST':
-        request.scope.require_owner();data=body(request)
+        request.scope.require_permission('manage_forms', organization=True);data=body(request)
         version=get_object_or_404(form.versions,pk=integer(data.get('version'),'form version'))
         revision=integer(data.get('revision'),'report revision',minimum=0)
         settings=data.get('settings')
@@ -366,7 +440,7 @@ def report(request,pk):
         return export_response(request,version.schema['name']+' report',[column['label'] for column in columns],
             ([item.get(column['key'],'') for column in columns] for item in (serialize(row) for row in rows)))
     response=paginate(request,rows,serialize);content=json.loads(response.content)
-    content.update(columns=columns,schema=schema,version=version.pk,version_number=version.number,report_revision=version.report_revision,can_configure=request.scope.owner,
+    content.update(columns=columns,schema=schema,version=version.pk,version_number=version.number,report_revision=version.report_revision,can_configure=request.scope.has_permission('manage_forms', organization=True),
         authors=authors,summary={'total_submissions':total_submissions,'matching_submissions':content['count']},
         versions=[{'id':v.pk,'number':v.number} for v in form.versions.all()])
     return JsonResponse(content)

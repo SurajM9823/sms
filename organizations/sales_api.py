@@ -108,8 +108,8 @@ def serialize(row, scope=None, include_history=False):
             'voided_at': row.voided_at.isoformat() if row.voided_at else None,
             'voided_by': row.voided_by.get_full_name() or row.voided_by.username if row.voided_by else None,
             'void_reason': row.void_reason,
-            'can_correct': bool(scope and scope.manage_employees and not row.is_voided),
-            'can_void': bool(scope and scope.manage_employees and not row.is_voided)}
+            'can_correct': bool(scope and scope.has_permission('manage_sales', row.branch_id) and not row.is_voided),
+            'can_void': bool(scope and scope.has_permission('manage_sales', row.branch_id) and not row.is_voided)}
     if include_history:
         data['changes'] = [{
             'id': change.pk, 'action': change.action, 'reason': change.reason,
@@ -121,9 +121,7 @@ def serialize(row, scope=None, include_history=False):
 
 
 def require_sale_manager(scope):
-    if not scope.manage_employees:
-        from django.core.exceptions import PermissionDenied
-        raise PermissionDenied
+    scope.require_permission('manage_sales')
 
 
 def clean_sale_items(raw_items, categories):

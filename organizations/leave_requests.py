@@ -463,7 +463,7 @@ def can_review_leave_request(scope, leave_request):
         return True
     if scope.user.pk in (leave_request.assigned_approver_id, leave_request.delegated_approver_id):
         return True
-    if scope.manage_employees and scope.branches.filter(pk=leave_request.branch_id).exists():
+    if scope.has_permission('manage_leave', leave_request.branch_id):
         return True
     return False
 
@@ -497,10 +497,10 @@ def perform_leave_action(
         raise LeaveRequestError('Unsupported leave request action.')
 
     if action in payroll_actions:
-        scope.require_manager()
+        scope.require_permission('manage_leave')
         if actor.pk == leave_request.employee.user_id:
             raise PermissionDenied('You cannot modify payroll lock status for your own leave request.')
-        if not scope.owner and not scope.branches.filter(pk=leave_request.branch_id).exists():
+        if not scope.has_permission('manage_leave', leave_request.branch_id):
             raise PermissionDenied
     elif action in reviewer_actions:
         if actor.pk == leave_request.employee.user_id:

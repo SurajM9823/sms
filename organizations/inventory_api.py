@@ -53,7 +53,7 @@ def products(request):
     if request.GET.get('format') and request.GET['format'] not in ('csv','xlsx','print'):raise InvalidRequest('Choose CSV, Excel or print.')
     scope=request.scope
     if request.method=='POST':
-        scope.require_owner();row=InventoryProduct.objects.create(organization=scope.organization,**product_values(scope,body(request)))
+        scope.require_permission('manage_inventory', organization=True);row=InventoryProduct.objects.create(organization=scope.organization,**product_values(scope,body(request)))
         return JsonResponse(product_data(row,scope),status=201)
     branch=selected_branch(request)
     rows=InventoryProduct.objects.filter(organization=scope.organization).select_related('category').prefetch_related('stocks')
@@ -76,7 +76,7 @@ def products(request):
     if request.GET.get('format'):
         return export_response(request,'Inventory products',['SKU','Product','Category','Unit','Selling price NPR','Stock','Reorder level','Status'],
             ((row.sku,row.name,row.category.name if row.category else '',row.unit,row.selling_price,product_data(row,scope,branch)['quantity'],row.reorder_level,'Active' if row.active else 'Inactive') for row in rows))
-    response=paginate(request,rows,lambda row:product_data(row,scope,branch));data=json.loads(response.content);data['can_manage_products']=scope.owner;data['can_adjust_stock']=scope.manage_employees
+    response=paginate(request,rows,lambda row:product_data(row,scope,branch));data=json.loads(response.content);data['can_manage_products']=scope.has_permission('manage_inventory', organization=True);data['can_adjust_stock']=scope.has_permission('manage_inventory')
     return JsonResponse(data)
 
 @endpoint(['GET','POST'])
@@ -84,7 +84,7 @@ def products(request):
 def product_detail(request,pk):
     row=get_object_or_404(InventoryProduct.objects.select_for_update().select_related('category'),organization=request.scope.organization,pk=pk)
     if request.method=='POST':
-        request.scope.require_owner();data=body(request);version=integer(data.get('version'),'product version',minimum=0)
+        request.scope.require_permission('manage_inventory', organization=True);data=body(request);version=integer(data.get('version'),'product version',minimum=0)
         values=product_values(request.scope,data,row)
         if not InventoryProduct.objects.filter(pk=row.pk,version=version).update(**values,version=F('version')+1,updated_at=timezone.now()):raise InvalidRequest('Product changed. Refresh and retry.')
         row.refresh_from_db()
@@ -93,7 +93,7 @@ def product_detail(request,pk):
 @endpoint(['POST'])
 @transaction.atomic
 def adjust(request):
-    scope=request.scope;scope.require_manager();data=body(request)
+    scope=request.scope;scope.require_permission('manage_inventory');data=body(request)
     branch=get_object_or_404(scope.branches.filter(status='Active'),pk=integer(data.get('branch'),'branch'))
     product=get_object_or_404(InventoryProduct,organization=scope.organization,pk=integer(data.get('product'),'product'))
     reference=forms.UUIDField().clean(data.get('request_id'));fingerprint=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
@@ -177,7 +177,7 @@ def bill(request,pk):
 
 def import_bills(request):
     from .sales_api import SaleForm,inquiry_conversion
-    scope=request.scope;scope.require_manager()
+    scope=request.scope;scope.require_permission('manage_inventory')
     upload=request.FILES.get('file')
     if not upload or upload.size>10*1024*1024:raise InvalidRequest('Choose a CSV or Excel file of 10 MB or less.')
     branch=get_object_or_404(scope.branches.filter(status='Active'),pk=integer(request.POST.get('branch'),'branch'))

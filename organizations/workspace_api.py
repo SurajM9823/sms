@@ -1,6 +1,7 @@
 import json
 from functools import wraps
 from datetime import date
+
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
@@ -10,7 +11,11 @@ from django.http import JsonResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from .models import Organization, Branch, User, Role, Designation, Employee, DailyReport, FieldReport
+
+from .models import (
+    Organization, Branch, User, Role, Designation, Employee, DailyReport, FieldReport,
+    BranchMembership, OrganizationMembership, OrganizationAccess,
+)
 from .workspace_forms import BranchDetailsForm, AccountForm, EmployeeDetailsForm, DailyReportForm, FieldReportForm
 from .workspace_exports import export_response
 
@@ -34,7 +39,7 @@ def endpoint(methods):
             try:
                 from .organization_access import selected_organization
                 request.scope = Scope(request.user, selected_organization(request))
-                if request.scope.read_only and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+                if request.method in ('GET', 'HEAD', 'OPTIONS') and not request.scope.has_permission('view_organization'):
                     raise PermissionDenied
                 return view(request, *args, **kwargs)
             except InvalidRequest as error:
@@ -55,7 +60,7 @@ class Scope:
     def __init__(self, user, organization_id=None):
         from .organization_access import available_organizations, access_level
         self.user = user
-        owned = Organization.objects.filter(owner=user).order_by('pk').first() if user.is_organization_user else None
+        owned = Organization.objects.filter(owner=user).order_by('pk').first()
         if organization_id is not None:
             try:
                 organization_id = int(organization_id)
@@ -63,28 +68,71 @@ class Scope:
                 raise PermissionDenied
             self.organization = available_organizations(user).filter(pk=organization_id).first()
         else:
-            self.organization = owned or (user.branch.organization if user.branch_id and user.branch.status.lower() == 'active' else None) or available_organizations(user).first()
+            self.organization = owned or available_organizations(user).first()
         if not self.organization:
             raise PermissionDenied
         level, branch_id = access_level(user, self.organization)
         self.access_role = level
-        self.read_only = level == 'viewer'
-        self.owner = level == 'admin'
+        self.owner = user.is_superuser or self.organization.owner_id == user.pk
         self.branches = Branch.objects.filter(organization=self.organization)
-        if branch_id:
-            self.branches = self.branches.filter(pk=branch_id)
-        self.branch = self.branches.filter(pk=branch_id or user.branch_id).first() if branch_id or user.branch_id else None
+        if branch_id is not None:
+            self.branches = self.branches.filter(pk__in=branch_id if isinstance(branch_id, (list, tuple)) else [branch_id])
+        elif not self.owner:
+            from .models import OrganizationAccess
+            view_grants = OrganizationAccess.objects.filter(user=user, organization=self.organization, permission='view_organization')
+            org_wide = view_grants.filter(branch__isnull=True).exists()
+            if not org_wide:
+                granted_ids = view_grants.filter(branch__isnull=False).values_list('branch_id', flat=True)
+                self.branches = self.branches.filter(pk__in=granted_ids)
+        branch_candidates = self.branches.filter(pk=branch_id or user.branch_id).first() if isinstance(branch_id, int) or (branch_id is None and user.branch_id) else None
+        self.branch = branch_candidates or (self.branches.first() if self.branches.count() == 1 else None)
         self.branch_id = self.branch.pk if self.branch else None
         self.employees = Employee.objects.filter(user__branch__in=self.branches).select_related('user__branch', 'user__role', 'designation')
-        self.manage_employees = self.owner or level in ('viewer', 'manager') or bool(user.branch_id and user.role_id and user.role.organization_id == self.organization.pk and user.role.can_manage_users)
+        self.manage_employees = self.owner or self.has_permission('manage_employees')
+        self.read_only = not self.owner and not any(self.has_permission(key) for key in (
+            'manage_organization', 'manage_access', 'manage_branches', 'manage_employees', 'manage_work', 'manage_sales', 'manage_projects',
+            'manage_documents', 'manage_forms', 'manage_inventory', 'manage_leave', 'manage_schedule',
+            'manage_sms', 'manage_chat',
+        ))
+
+    def has_permission(self, permission, branch=None, organization=False):
+        if self.owner:
+            return True
+        from .models import OrganizationAccess
+        rows = OrganizationAccess.objects.filter(user=self.user, organization=self.organization, permission=permission)
+        if organization:
+            return rows.filter(branch__isnull=True).exists()
+        if branch is not None:
+            branch_id = getattr(branch, 'pk', branch)
+            return rows.filter(Q(branch__isnull=True) | Q(branch_id=branch_id)).exists()
+        return rows.exists()
+
+    def require_permission(self, permission, branch=None, organization=False):
+        if not self.has_permission(permission, branch, organization):
+            raise PermissionDenied
+        if not self.owner and branch is not None:
+            branch_id = getattr(branch, 'pk', branch)
+            self.branches = self.branches.model.objects.filter(organization=self.organization, pk=branch_id)
+            self.employees = Employee.objects.filter(user__branch__in=self.branches).select_related('user__branch', 'user__role', 'designation')
+            self.branch = self.branches.first()
+            self.branch_id = self.branch.pk if self.branch else None
+        elif branch is None and not self.owner:
+            from .models import OrganizationAccess
+            if not OrganizationAccess.objects.filter(user=self.user, organization=self.organization, permission=permission, branch__isnull=True).exists():
+                branch_ids = OrganizationAccess.objects.filter(
+                    user=self.user, organization=self.organization, permission=permission,
+                    branch__status='Active',
+                ).values_list('branch_id', flat=True)
+                self.branches = self.branches.filter(pk__in=branch_ids)
+                self.employees = Employee.objects.filter(user__branch__in=self.branches).select_related('user__branch', 'user__role', 'designation')
+                self.branch = self.branches.first() if self.branches.count() == 1 else None
+                self.branch_id = self.branch.pk if self.branch else None
 
     def require_owner(self):
-        if not self.owner:
-            raise PermissionDenied
+        self.require_permission('manage_organization', organization=True)
 
     def require_manager(self):
-        if not self.manage_employees:
-            raise PermissionDenied
+        self.require_permission('manage_employees')
 
 
 def body(request):
@@ -170,7 +218,53 @@ def employee_data(employee):
 @endpoint(['GET'])
 def bootstrap(request):
     scope = request.scope
-    return JsonResponse({'organization': {'id':scope.organization.pk,'name':scope.organization.name}, 'permissions': {'manage_branches': scope.owner, 'manage_employees': scope.manage_employees and not scope.read_only, 'view_all_branches': scope.branches.count() > 1 or scope.owner, 'read_only': scope.read_only},
+    from .models import OrganizationAccess
+    permission_names = [name for name, _ in OrganizationAccess._meta.get_field('permission').choices]
+    branch_ids = list(scope.organization.branches.values_list('pk', flat=True)) if scope.owner else list(
+        OrganizationAccess.objects.filter(user=scope.user, organization=scope.organization,
+            permission='manage_access', branch__isnull=False).values_list('branch_id', flat=True)
+    )
+    org_access_manager = scope.owner or OrganizationAccess.objects.filter(
+        user=scope.user, organization=scope.organization, permission='manage_access', branch__isnull=True
+    ).exists()
+    if org_access_manager:
+        branch_ids = list(scope.organization.branches.values_list('pk', flat=True))
+    else:
+        branch_ids = list(scope.organization.branches.filter(pk__in=branch_ids).values_list('pk', flat=True))
+    delegable_permissions = {
+        str(branch_id): (
+            permission_names if scope.owner else [permission for permission in permission_names
+                if permission not in ('manage_access', 'manage_organization') and scope.has_permission(permission, branch_id)]
+        )
+        for branch_id in branch_ids
+    }
+    schedule_branch_ids = list(scope.organization.branches.values_list('pk', flat=True)) if scope.owner else list(
+        OrganizationAccess.objects.filter(user=scope.user, organization=scope.organization,
+            permission='manage_schedule', branch__isnull=False).values_list('branch_id', flat=True)
+    )
+    if OrganizationAccess.objects.filter(user=scope.user, organization=scope.organization,
+            permission='manage_schedule', branch__isnull=True).exists():
+        schedule_branch_ids = list(scope.organization.branches.values_list('pk', flat=True))
+    else:
+        schedule_branch_ids = list(scope.organization.branches.filter(pk__in=schedule_branch_ids).values_list('pk', flat=True))
+    permissions = {permission: scope.has_permission(permission) for permission in permission_names}
+    permissions.update({
+        'is_owner': scope.owner,
+        'manage_access_organization': scope.has_permission('manage_access', organization=True),
+        'manageable_access_branch_ids': branch_ids,
+        'manageable_access_branches': list(scope.organization.branches.filter(pk__in=branch_ids).values('id', 'name', 'status')),
+        'delegable_permissions_by_branch': delegable_permissions,
+        'manage_sms_organization': scope.has_permission('manage_sms', organization=True),
+        'manage_leave_organization': scope.has_permission('manage_leave', organization=True),
+        'manage_schedule_organization': scope.has_permission('manage_schedule', organization=True),
+        'manage_schedule_branch_ids': schedule_branch_ids,
+        'manageable_schedule_branches': list(scope.organization.branches.filter(pk__in=schedule_branch_ids).values('id', 'name', 'status')),
+        'manage_branches': scope.has_permission('manage_branches', organization=True),
+        'manage_employees': scope.manage_employees,
+        'view_all_branches': scope.branches.count() > 1 or scope.owner,
+        'read_only': scope.read_only,
+    })
+    return JsonResponse({'organization': {'id':scope.organization.pk,'name':scope.organization.name}, 'permissions': permissions,
                          'branches': list(scope.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'customer_branches': list(scope.organization.branches.order_by('name', 'pk').values('id', 'name', 'status')),
                          'roles': list(scope.organization.roles.values('id', 'name', 'can_manage_users')),
@@ -186,7 +280,7 @@ def lookups(request, kind):
     scope = request.scope
     if request.method == 'GET':
         return JsonResponse({'results': list(model.objects.filter(organization=scope.organization).values('id', 'name'))})
-    scope.require_manager()
+    scope.require_permission('manage_employees')
     data = body(request)
     name = data.get('name')
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
@@ -195,7 +289,7 @@ def lookups(request, kind):
     if not isinstance(manage, bool):
         raise InvalidRequest('Administrator access must be true or false.')
     if model is Role and manage:
-        scope.require_owner()
+        scope.require_permission('manage_employees')
     obj = model.objects.filter(organization=scope.organization, name__iexact=name.strip()).first()
     if obj is None:
         with transaction.atomic():
@@ -214,6 +308,11 @@ def create_admin(scope, branch, data):
     user = form.save(commit=False)
     user.branch, user.role, user.is_organization_user = branch, role, False
     user.save()
+    BranchMembership.objects.get_or_create(user=user, branch=branch)
+    OrganizationMembership.objects.get_or_create(user=user, organization=scope.organization)
+    OrganizationAccess.objects.get_or_create(user=user, organization=scope.organization, branch=branch, permission='view_organization')
+    OrganizationAccess.objects.get_or_create(user=user, organization=scope.organization, branch=branch, permission='manage_employees')
+    OrganizationAccess.objects.get_or_create(user=user, organization=scope.organization, branch=branch, permission='manage_work')
     return user
 
 
@@ -221,7 +320,7 @@ def create_admin(scope, branch, data):
 def branches(request):
     scope = request.scope
     if request.method == 'POST':
-        scope.require_owner()
+        scope.require_permission('manage_branches', organization=True)
         data = body(request)
         with transaction.atomic():
             branch = valid(BranchDetailsForm(data, organization=scope.organization)).save()
@@ -254,7 +353,7 @@ def branch_detail(request, pk):
     scope = request.scope
     branch = get_object_or_404(scope.branches, pk=pk)
     if request.method == 'PATCH':
-        scope.require_owner()
+        scope.require_permission('manage_branches', branch=branch.pk)
         data = body(request)
         initial = {name: getattr(branch, name) for name in BranchDetailsForm._meta.fields}
         initial.update(data)
@@ -265,7 +364,7 @@ def branch_detail(request, pk):
 
 @endpoint(['POST'])
 def branch_admin(request, pk):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_branches', branch=pk)
     branch = get_object_or_404(request.scope.branches, pk=pk)
     with transaction.atomic():
         create_admin(request.scope, branch, body(request))
@@ -329,6 +428,13 @@ def save_employee(request, employee=None):
         user.is_active = form.cleaned_data['status'] == 'Active'
         user.is_organization_user = bool(user.pk == scope.organization.owner_id and user.is_organization_user)
         user.save()
+        branch = form.cleaned_data['branch']
+        BranchMembership.objects.get_or_create(user=user, branch=branch)
+        OrganizationMembership.objects.get_or_create(user=user, organization=scope.organization)
+        OrganizationAccess.objects.get_or_create(user=user, organization=scope.organization, branch=branch, permission='view_organization')
+        if form.cleaned_data['role'].can_manage_users:
+            OrganizationAccess.objects.get_or_create(user=user, organization=scope.organization, branch=branch, permission='manage_employees')
+            OrganizationAccess.objects.get_or_create(user=user, organization=scope.organization, branch=branch, permission='manage_work')
         employee = form.save(commit=False)
         employee.user = user
         employee.full_clean()

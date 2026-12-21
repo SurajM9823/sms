@@ -1,7 +1,7 @@
 """Explicit organization selection; sharing a group never makes records ownerless."""
 from django.core.exceptions import PermissionDenied
 from django.db.models import Q
-from .models import Organization, OrganizationAccess, GroupMembership
+from .models import Organization, OrganizationMembership, OrganizationAccess
 
 
 def available_organizations(user):
@@ -9,30 +9,32 @@ def available_organizations(user):
         return Organization.objects.none()
     if user.is_superuser:
         return Organization.objects.all().order_by('name', 'pk')
-    access = Q(access_assignments__user=user) & (Q(access_assignments__branch__isnull=True) | Q(access_assignments__branch__status='Active'))
-    access |= Q(group__memberships__user=user)
-    if user.is_organization_user:
-        access |= Q(owner=user)
-    if user.branch_id and user.branch.status.lower() == 'active':
-        access |= Q(pk=user.branch.organization_id)
+    # Membership records the relationship; viewing an organization requires an
+    # explicit view grant. Owners retain access independently of grants.
+    access = Q(owner=user) | Q(
+        access_assignments__user=user,
+        access_assignments__permission='view_organization',
+    )
     return Organization.objects.filter(access).distinct().order_by('name', 'pk')
 
 
 def access_level(user, organization):
     if not user.is_active:
         raise PermissionDenied
-    if user.is_superuser or (organization.owner_id == user.pk and user.is_organization_user):
+    if user.is_superuser or organization.owner_id == user.pk:
         return 'admin', None
-    membership = GroupMembership.objects.filter(group_id=organization.group_id, user=user).first() if organization.group_id else None
-    assignment = OrganizationAccess.objects.filter(user=user, organization=organization).select_related('branch').first()
-    if membership and membership.role == 'admin':
-        return 'admin', None
-    if assignment and (not assignment.branch_id or assignment.branch.status.lower() == 'active'):
-        return assignment.role, assignment.branch_id
-    if membership:
-        return 'viewer', None
-    if user.branch_id and user.branch.organization_id == organization.pk and user.branch.status.lower() == 'active':
-        return 'legacy', user.branch_id
+    view_grants = OrganizationAccess.objects.filter(
+        user=user,
+        organization=organization,
+        permission='view_organization',
+    )
+    if view_grants.filter(branch__isnull=True).exists():
+        return 'delegated', None
+    branch_ids = list(view_grants.filter(branch__isnull=False).values_list('branch_id', flat=True))
+    if branch_ids:
+        return 'delegated', branch_ids
+    if OrganizationMembership.objects.filter(user=user, organization=organization).exists():
+        return 'member', []
     raise PermissionDenied
 
 

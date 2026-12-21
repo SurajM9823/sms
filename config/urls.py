@@ -24,6 +24,8 @@ backend_patterns = [
     path('workspace/work/<int:pk>/pdf/', activity_pdf.work_pdf),
     path('workspace/site-visits/<int:pk>/pdf/', activity_pdf.visit_pdf),
     path('workspace/organizations/', group_api.organizations),
+    path('workspace/organizations/<int:pk>/access/', group_api.organization_access),
+    path('workspace/organizations/<int:pk>/access/users/', group_api.organization_access_users),
     path('workspace/groups/', group_api.create_group),
     path('workspace/groups/overview/', group_api.overview),
     path('workspace/groups/records/', group_api.records),

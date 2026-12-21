@@ -307,7 +307,7 @@ def leave_types(request):
             )
         return paginate(request, qs, serialize_leave_type)
 
-    scope.require_owner()
+    scope.require_permission('manage_leave', organization=True)
     data = body(request)
     row = LeaveType(organization=scope.organization, created_by=request.user, updated_by=request.user)
     _apply_leave_type_payload(row, data, scope.organization)
@@ -327,7 +327,7 @@ def leave_type_detail(request, pk):
     if request.method == 'GET':
         return JsonResponse(serialize_leave_type(row))
 
-    scope.require_owner()
+    scope.require_permission('manage_leave', organization=True)
     if request.method == 'DELETE':
         if row.assignments.exists():
             raise InvalidRequest('Remove or reassign policy overrides referencing this leave type before deleting it, or deactivate it instead.')
@@ -348,9 +348,9 @@ def _visible_assignments(scope):
     qs = LeavePolicyAssignment.objects.filter(organization=scope.organization).select_related(
         'branch', 'employee__user__branch', 'leave_type', 'primary_approver', 'alternative_approver'
     )
-    if scope.owner:
+    if scope.has_permission('manage_leave', organization=True):
         return qs
-    if scope.manage_employees:
+    if scope.has_permission('manage_leave'):
         return qs.filter(Q(branch__in=scope.branches) | Q(employee__user__branch__in=scope.branches))
     return qs.filter(Q(branch=scope.branch) | Q(employee__user=scope.user))
 
@@ -361,7 +361,7 @@ def _resolve_approver(scope, raw_id, field_label, employee=None):
     uid = integer(raw_id, field_label)
     approver = get_object_or_404(
         User.objects.filter(is_active=True).filter(
-            Q(pk=scope.organization.owner_id, is_organization_user=True)
+            Q(pk=scope.organization.owner_id)
             | Q(branch__organization=scope.organization, branch__status__iexact='Active')
         ),
         pk=uid,
@@ -507,7 +507,7 @@ def policy_assignments(request):
 
         return paginate(request, qs, serialize_assignment)
 
-    scope.require_manager()
+    scope.require_permission('manage_leave')
     data = body(request)
     row = LeavePolicyAssignment(
         organization=scope.organization,
@@ -528,8 +528,8 @@ def policy_assignment_detail(request, pk):
     if request.method == 'GET':
         return JsonResponse(serialize_assignment(row))
 
-    scope.require_manager()
-    if not scope.owner:
+    scope.require_permission('manage_leave')
+    if not scope.has_permission('manage_leave', organization=True):
         target_branch_id = row.branch_id if row.branch_id else row.employee.user.branch_id
         if target_branch_id != scope.branch_id:
             raise PermissionDenied
@@ -554,7 +554,7 @@ def leave_options(request):
     approvers_qs = (
         User.objects.filter(is_active=True)
         .filter(
-            Q(pk=scope.organization.owner_id, is_organization_user=True)
+            Q(pk=scope.organization.owner_id)
             | Q(branch__organization=scope.organization, branch__status__iexact='Active')
         )
         .select_related('branch', 'role')
@@ -573,7 +573,7 @@ def leave_options(request):
     ]
     types_qs = LeaveType.objects.filter(organization=scope.organization, is_active=True).order_by('name', 'pk')
     own_emp = scope.employees.filter(user=request.user).first()
-    can_review_leaves = scope.manage_employees or LeavePolicyAssignment.objects.filter(
+    can_review_leaves = scope.has_permission('manage_leave') or LeavePolicyAssignment.objects.filter(
         organization=scope.organization, is_active=True
     ).filter(Q(primary_approver=request.user) | Q(alternative_approver=request.user)).exists() or LeaveRequest.objects.filter(
         organization=scope.organization
@@ -587,10 +587,10 @@ def leave_options(request):
     )
     return JsonResponse({
         'permissions': {
-            'can_manage_types': scope.owner,
-            'can_manage_assignments': scope.manage_employees,
-            'can_manage_org': scope.owner,
-            'can_manage_balances': scope.manage_employees,
+            'can_manage_types': scope.has_permission('manage_leave', organization=True),
+            'can_manage_assignments': scope.has_permission('manage_leave'),
+            'can_manage_org': scope.has_permission('manage_leave', organization=True),
+            'can_manage_balances': scope.has_permission('manage_leave'),
             'can_review_leaves': can_review_leaves,
             'can_apply_leave': own_emp is not None,
             'self_employee_id': own_emp.pk if own_emp else None,
@@ -634,7 +634,7 @@ def calculate_preview(request):
 
     raw_emp = data.get('employee')
     raw_branch = data.get('branch')
-    if not scope.manage_employees:
+    if not scope.has_permission('manage_leave'):
         own_emp = scope.employees.filter(user=request.user).first()
         if raw_emp not in (None, ''):
             emp_id = integer(raw_emp, 'employee')
@@ -655,7 +655,7 @@ def calculate_preview(request):
             branch = get_object_or_404(scope.branches, pk=integer(raw_branch, 'branch'))
             if employee and employee.user.branch_id != branch.pk:
                 raise InvalidRequest('Selected employee does not belong to the selected branch.')
-        elif employee is None and not scope.owner:
+        elif employee is None and not scope.has_permission('manage_leave', organization=True):
             branch = scope.branch
 
     try:
@@ -775,7 +775,7 @@ def _serialize_ledger_entry(row):
 def _scope_leave_queryset(request, qs):
     scope = request.scope
     qs = qs.filter(organization=scope.organization)
-    if not scope.manage_employees:
+    if not scope.has_permission('manage_leave'):
         qs = qs.filter(employee__user=request.user)
     elif not scope.owner:
         qs = qs.filter(employee__user__branch__in=scope.branches)
@@ -783,7 +783,7 @@ def _scope_leave_queryset(request, qs):
     emp_filter = request.GET.get('employee')
     if emp_filter and emp_filter != 'all':
         emp_id = integer(emp_filter, 'employee')
-        if not scope.manage_employees:
+        if not scope.has_permission('manage_leave'):
             own_emp = scope.employees.filter(user=request.user).first()
             if not own_emp or emp_id != own_emp.pk:
                 raise PermissionDenied
@@ -794,7 +794,7 @@ def _scope_leave_queryset(request, qs):
     branch_filter = request.GET.get('branch')
     if branch_filter and branch_filter != 'all':
         b_id = integer(branch_filter, 'branch')
-        if not scope.manage_employees:
+        if not scope.has_permission('manage_leave'):
             if b_id != scope.branch_id:
                 raise PermissionDenied
         else:
@@ -881,7 +881,7 @@ def leave_balances(request):
 @endpoint(['POST'])
 def adjust_balance(request):
     scope = request.scope
-    scope.require_manager()
+    scope.require_permission('manage_leave')
     data = body(request)
 
     raw_emp = data.get('employee_id') if data.get('employee_id') not in (None, '') else data.get('employee')
@@ -938,7 +938,7 @@ def adjust_balance(request):
 @endpoint(['POST'])
 def allocate_balances(request):
     scope = request.scope
-    scope.require_manager()
+    scope.require_permission('manage_leave')
     data = body(request)
 
     mode = data.get('mode')
@@ -953,7 +953,7 @@ def allocate_balances(request):
     raw_branch = data.get('branch_id') if 'branch_id' in data else data.get('branch')
     if raw_branch not in (None, '', 'all'):
         branch = _resolve_scoped_branch(scope, raw_branch)
-    elif not scope.owner:
+    elif not scope.has_permission('manage_leave', organization=True):
         branch = scope.branch
 
     employees = None
@@ -990,7 +990,7 @@ def allocate_balances(request):
 @endpoint(['POST'])
 def record_historical(request):
     scope = request.scope
-    scope.require_manager()
+    scope.require_permission('manage_leave')
     data = body(request)
 
     raw_emp = data.get('employee_id') if data.get('employee_id') not in (None, '') else data.get('employee')
@@ -1117,9 +1117,9 @@ def _available_request_actions(scope, row):
     is_requester = row.employee.user_id == scope.user.pk
     is_reviewer = can_review_leave_request(scope, row)
     is_payroll_hr = (
-        scope.manage_employees
+        scope.has_permission('manage_leave', row.branch_id)
         and not is_requester
-        and (scope.owner or scope.branches.filter(pk=row.branch_id).exists())
+        and scope.has_permission('manage_leave', row.branch_id)
     )
     if is_requester:
         if row.status in ('returned', 'pending'):
@@ -1276,9 +1276,9 @@ def _base_leave_request_queryset(scope, view_scope='all'):
         return qs.filter(employee__user=scope.user)
     if view_scope == 'approvals':
         qs = qs.exclude(employee__user=scope.user)
-        if scope.owner:
+        if scope.has_permission('manage_leave', organization=True):
             return qs
-        if scope.manage_employees:
+        if scope.has_permission('manage_leave'):
             return qs.filter(
                 Q(branch__in=scope.branches)
                 | Q(assigned_approver=scope.user)
@@ -1286,9 +1286,9 @@ def _base_leave_request_queryset(scope, view_scope='all'):
             )
         return qs.filter(Q(assigned_approver=scope.user) | Q(delegated_approver=scope.user))
 
-    if scope.owner:
+    if scope.has_permission('manage_leave', organization=True):
         return qs
-    if scope.manage_employees:
+    if scope.has_permission('manage_leave'):
         return qs.filter(
             Q(branch__in=scope.branches)
             | Q(employee__user=scope.user)
@@ -1312,7 +1312,7 @@ def _filtered_leave_requests(request):
     emp_filter = request.GET.get('employee')
     if emp_filter and emp_filter != 'all':
         emp_id = integer(emp_filter, 'employee')
-        if not scope.manage_employees:
+        if not scope.has_permission('manage_leave'):
             own_emp = scope.employees.filter(user=request.user).first()
             is_approver_for_emp = LeaveRequest.objects.filter(
                 organization=scope.organization, employee_id=emp_id
@@ -1326,7 +1326,7 @@ def _filtered_leave_requests(request):
     branch_filter = request.GET.get('branch')
     if branch_filter and branch_filter != 'all':
         b_id = integer(branch_filter, 'branch')
-        if not scope.manage_employees:
+        if not scope.has_permission('manage_leave'):
             if b_id != scope.branch_id:
                 raise PermissionDenied
         else:
@@ -1453,7 +1453,7 @@ def leave_requests(request):
         emp_id = integer(raw_emp, 'employee_id')
         if own_emp and emp_id == own_emp.pk:
             employee = own_emp
-        elif scope.manage_employees:
+        elif scope.has_permission('manage_leave'):
             employee = _resolve_scoped_employee(scope, emp_id, 'employee_id')
         else:
             raise PermissionDenied
@@ -1564,7 +1564,7 @@ def leave_request_action(request, pk):
         uid = integer(raw_del, 'delegated_approver_id')
         delegated_approver = get_object_or_404(
             User.objects.filter(is_active=True).filter(
-                Q(pk=scope.organization.owner_id, is_organization_user=True)
+                Q(pk=scope.organization.owner_id)
                 | Q(branch__organization=scope.organization, branch__status__iexact='Active')
             ),
             pk=uid,
@@ -1621,7 +1621,7 @@ def leave_request_attachments(request, pk):
     scope = request.scope
     row = _visible_leave_request_or_403_404(scope, pk)
     is_requester = row.employee.user_id == request.user.pk
-    if not is_requester and not (scope.manage_employees and scope.branches.filter(pk=row.branch_id).exists()) and not scope.owner:
+    if not is_requester and not scope.has_permission('manage_leave', row.branch_id):
         raise PermissionDenied
     if row.status in ('rejected', 'cancelled'):
         raise InvalidRequest('Closed leave requests cannot receive new attachments.')
@@ -1684,7 +1684,7 @@ def leave_summary(request):
 
     mine_qs = LeaveRequest.objects.filter(organization=scope.organization, employee__user=request.user)
     approvals_qs = _base_leave_request_queryset(scope, view_scope='approvals')
-    if scope.manage_employees:
+    if scope.has_permission('manage_leave'):
         visible_approved_qs = LeaveRequest.objects.filter(
             organization=scope.organization,
             branch__in=scope.branches,
@@ -1710,11 +1710,11 @@ def leave_summary(request):
     scoped_balances = LeaveBalance.objects.filter(organization=scope.organization)
     scoped_ledger = LeaveLedgerEntry.objects.filter(organization=scope.organization)
     scoped_requests = LeaveRequest.objects.filter(organization=scope.organization)
-    if not scope.manage_employees:
+    if not scope.has_permission('manage_leave'):
         scoped_balances = scoped_balances.filter(employee__user=request.user)
         scoped_ledger = scoped_ledger.filter(employee__user=request.user)
         scoped_requests = scoped_requests.filter(employee__user=request.user)
-    elif not scope.owner:
+    elif not scope.has_permission('manage_leave', organization=True):
         scoped_balances = scoped_balances.filter(employee__user__branch__in=scope.branches)
         scoped_ledger = scoped_ledger.filter(employee__user__branch__in=scope.branches)
         scoped_requests = scoped_requests.filter(branch__in=scope.branches)

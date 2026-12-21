@@ -103,7 +103,12 @@ def queue_project(project, history_id):
 
 
 def managers(branch):
-    return Employee.objects.filter(user__branch=branch, user__is_active=True, user__role__organization=branch.organization, user__role__can_manage_users=True).select_related('user')
+    from .models import OrganizationAccess
+    return Employee.objects.filter(
+        user__is_active=True,
+        user__organization_access__organization=branch.organization,
+        user__organization_access__permission='manage_sms',
+    ).filter(Q(user__organization_access__branch__isnull=True) | Q(user__organization_access__branch=branch)).distinct().select_related('user')
 
 
 def generate_scheduled(now=None, heartbeat=None):

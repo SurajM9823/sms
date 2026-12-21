@@ -34,7 +34,7 @@ def rule_data(rule):
 
 @endpoint(['GET', 'PATCH'])
 def rules(request):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     seed_rules(request.scope.organization)
     if request.method == 'PATCH':
         data = body(request)
@@ -49,7 +49,7 @@ def rules(request):
 
 @endpoint(['GET', 'PATCH'])
 def policy(request):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     row, _ = SmsPolicy.objects.get_or_create(organization=request.scope.organization)
     if request.method == 'PATCH':
         data = body(request)
@@ -72,7 +72,7 @@ def message_data(row):
 @endpoint(['GET', 'POST'])
 def messages(request):
     scope = request.scope
-    scope.require_owner()
+    scope.require_permission('manage_sms', organization=True)
     if request.method == 'GET':
         result = dates(request, filtered_branch(request, SmsMessage.objects.filter(organization=scope.organization).select_related('branch'), 'branch_id'), 'created_at__date')
         for key in ('status', 'trigger'):
@@ -97,7 +97,7 @@ def messages(request):
 
 @endpoint(['POST'])
 def message_action(request, pk):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     row = get_object_or_404(SmsMessage, organization=request.scope.organization, pk=pk)
     data = body(request)
     if data.get('action') == 'cancel': updates = {'status': 'Cancelled', 'detail': 'Cancelled by organization owner.'}
@@ -113,7 +113,7 @@ def message_action(request, pk):
 
 @endpoint(['GET'])
 def audience(request):
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     recipients, skipped = resolve_audience(request.scope, request.GET.get('audience', 'all_people'), selected_branch(request.scope, request.GET.get('branch')))
     return JsonResponse({'count': len(recipients), 'skipped': skipped})
 
@@ -122,7 +122,7 @@ def audience(request):
 def queue_status(request):
     from datetime import timedelta
     from .sms_api import credentials
-    request.scope.require_owner()
+    request.scope.require_permission('manage_sms', organization=True)
     scope = request.scope
     policy, _ = SmsPolicy.objects.get_or_create(organization=scope.organization)
     gateway = SmsGateway.objects.filter(organization=scope.organization).first()
@@ -154,7 +154,7 @@ def queue_status(request):
 @endpoint(['POST'])
 def queue_action(request):
     scope = request.scope
-    scope.require_owner()
+    scope.require_permission('manage_sms', organization=True)
     data = body(request)
     action = data.get('action')
     campaign = None

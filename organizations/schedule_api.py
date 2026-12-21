@@ -242,10 +242,11 @@ def _resolve_target_branch_for_read(scope, raw_branch):
 def _resolve_schedule_target_for_write(scope, data):
     raw_branch = data.get('branch')
     if raw_branch in (None, '', 'org'):
-        scope.require_owner()
+        scope.require_permission('manage_schedule', organization=True)
         return None
-    if not scope.owner and integer(raw_branch, 'branch') != scope.branch_id:
-        raise PermissionDenied
+    if raw_branch not in (None, '', 'org'):
+        branch_id = integer(raw_branch, 'branch')
+        scope.require_permission('manage_schedule', branch_id)
     return get_object_or_404(scope.branches, pk=integer(raw_branch, 'branch'))
 
 
@@ -254,9 +255,8 @@ def _resolve_holiday_branch_for_write(scope, raw_branch):
         if raw_branch in (None, '', 'org', 'all'):
             raise PermissionDenied
         branch_id = integer(raw_branch, 'branch')
-        if branch_id != scope.branch_id:
-            raise PermissionDenied
-        return scope.branch
+        scope.require_permission('manage_schedule', branch_id)
+        return get_object_or_404(scope.organization.branches, pk=branch_id)
     if raw_branch in (None, '', 'org'):
         return None
     return get_object_or_404(scope.organization.branches, pk=integer(raw_branch, 'branch'))
@@ -285,9 +285,9 @@ def effective_schedule(request):
         'branch_schedules': [serialize_schedule(row) for row in branch_overrides],
         'today_status': day_schedule_status(scope.organization, branch=target_branch),
         'permissions': {
-            'can_manage_org': scope.owner,
-            'can_manage_branch': scope.manage_employees,
-            'manageable_branch_ids': [b.pk for b in scope.branches] if scope.manage_employees else [],
+            'can_manage_org': scope.has_permission('manage_schedule', organization=True),
+            'can_manage_branch': scope.has_permission('manage_schedule'),
+            'manageable_branch_ids': [b.pk for b in scope.branches] if scope.has_permission('manage_schedule') else [],
         },
         'weekdays': [{'code': code, 'label': WEEKDAY_LABELS[code]} for code in DISPLAY_WEEKDAY_ORDER],
     })
@@ -302,7 +302,7 @@ def schedules(request):
         ).select_related('branch', 'updated_by').order_by('branch_id', 'pk')
         return JsonResponse({'results': [serialize_schedule(row) for row in rows]})
 
-    scope.require_manager()
+    scope.require_permission('manage_schedule')
     data = body(request)
     branch = _resolve_schedule_target_for_write(scope, data)
 
@@ -392,7 +392,7 @@ def holidays(request):
             )
         return paginate(request, queryset, serialize_holiday)
 
-    scope.require_manager()
+    scope.require_permission('manage_schedule')
     data = body(request)
     branch_obj = _resolve_holiday_branch_for_write(scope, data.get('branch'))
     holiday_date = _parse_date(data.get('date'), 'holiday date')
@@ -433,9 +433,10 @@ def holiday_detail(request, pk):
     if request.method == 'GET':
         return JsonResponse(serialize_holiday(row))
 
-    scope.require_manager()
-    if not scope.owner and row.branch_id != scope.branch_id:
-        raise PermissionDenied
+    if row.branch_id is None:
+        scope.require_permission('manage_schedule', organization=True)
+    else:
+        scope.require_permission('manage_schedule', row.branch_id)
 
     if request.method == 'DELETE':
         with transaction.atomic():
@@ -485,12 +486,14 @@ def holiday_detail(request, pk):
 def import_local_settings(request):
     """Safely import legacy LocalStorage schedule/holidays without overwriting server records."""
     scope = request.scope
-    scope.require_manager()
+    scope.require_permission('manage_schedule')
     data = body(request)
 
-    target_branch = None if scope.owner else scope.branch
-    if not scope.owner and target_branch is None:
-        raise PermissionDenied
+    if scope.has_permission('manage_schedule', organization=True):
+        target_branch = get_object_or_404(scope.organization.branches, pk=integer(data['branch'], 'branch')) if data.get('branch') else None
+    else:
+        target_branch = get_object_or_404(scope.organization.branches, pk=integer(data.get('branch'), 'branch'))
+        scope.require_permission('manage_schedule', target_branch.pk)
 
     schedule_input = data.get('schedule')
     holidays_input = data.get('holidays', [])

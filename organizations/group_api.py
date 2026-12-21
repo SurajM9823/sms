@@ -1,12 +1,16 @@
 """Company-group setup and consolidated, read-only operational reporting."""
 from functools import wraps
+
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.http import JsonResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.views.decorators.cache import never_cache
-from .models import OrganizationGroup, GroupMembership, OrganizationAccess, Organization, Branch, User, Employee, Sale
+from .models import (
+    OrganizationGroup, GroupMembership, OrganizationMembership, BranchMembership,
+    OrganizationAccess, Organization, Branch, User, Employee, Sale,
+)
 from .organization_access import available_organizations, access_level
 from .workspace_api import Scope, body, integer, InvalidRequest, paginate, dates
 from .workspace_exports import export_response
@@ -41,26 +45,167 @@ def group_endpoint(methods):
 
 def manageable_groups(user):
     rows = OrganizationGroup.objects.all()
-    return rows if user.is_superuser else rows.filter(memberships__user=user, memberships__role='admin')
+    return rows if user.is_superuser else rows.filter(Q(created_by=user) | Q(organizations__owner=user)).distinct()
 
 
 def organization_data(user, organization):
     level, branch_id = access_level(user, organization)
     branches = organization.branches.all()
-    if branch_id:
-        branches = branches.filter(pk=branch_id)
-    return {'id': organization.pk, 'name': organization.name, 'group_id': organization.group_id,
-            'group_name': organization.group.name if organization.group_id else '', 'access_role': level,
-            'branches': list(branches.values('id', 'name', 'status'))}
+    if branch_id is not None:
+        branches = branches.filter(pk__in=branch_id if isinstance(branch_id, (list, tuple)) else [branch_id])
+    is_owner = user.is_superuser or organization.owner_id == user.pk
+    org_access_manager = is_owner or OrganizationAccess.objects.filter(
+        user=user, organization=organization, permission='manage_access', branch__isnull=True,
+    ).exists()
+    manageable_branch_ids = list(organization.branches.values_list('pk', flat=True)) if org_access_manager else list(
+        organization.branches.filter(permission_grants__user=user,
+            permission_grants__permission='manage_access').values_list('pk', flat=True).distinct()
+    )
+    permission_names = [name for name, _ in OrganizationAccess._meta.get_field('permission').choices]
+    delegable_permissions_by_branch = {
+        str(branch_pk): (
+            permission_names if is_owner else [permission for permission in permission_names
+                if permission not in ('manage_access', 'manage_organization') and OrganizationAccess.objects.filter(
+                    user=user, organization=organization, permission=permission,
+                ).filter(Q(branch__isnull=True) | Q(branch_id=branch_pk)).exists()]
+        )
+        for branch_pk in manageable_branch_ids
+    }
+    return {
+        "id": organization.pk,
+        "name": organization.name,
+        "group_id": organization.group_id,
+        "group_name": organization.group.name if organization.group_id else "",
+        "access_role": level,
+        "can_manage_access": bool(
+            is_owner or
+            OrganizationAccess.objects.filter(
+                user=user, organization=organization, permission="manage_access",
+            ).exists()
+        ),
+        "is_owner": is_owner,
+        "can_manage_org_access": org_access_manager,
+        "manageable_access_branch_ids": manageable_branch_ids,
+        "manageable_access_branches": list(organization.branches.filter(pk__in=manageable_branch_ids).values('id', 'name', 'status')),
+        "delegable_permissions_by_branch": delegable_permissions_by_branch,
+        "branches": list(branches.values("id", "name", "status")),
+    }
+
+
+@group_endpoint(["GET"])
+def organizations(request):
+    rows = available_organizations(request.user).select_related("group")
+    visible_group_ids = rows.exclude(group_id__isnull=True).values_list('group_id', flat=True)
+    groups = OrganizationGroup.objects.filter(pk__in=visible_group_ids).distinct()
+    return JsonResponse(
+        {
+            "organizations": [organization_data(request.user, row) for row in rows],
+            "groups": [
+                {
+                    "id": row.pk,
+                    "name": row.name,
+                    "can_manage": manageable_groups(request.user).filter(pk=row.pk).exists(),
+                }
+                for row in groups
+            ],
+            "can_create_group": request.user.is_superuser or rows.filter(owner=request.user).exists(),
+        }
+    )
+
+
+@group_endpoint(['GET', 'POST', 'DELETE'])
+@transaction.atomic
+def organization_access(request, pk):
+    scope = Scope(request.user, pk)
+    if request.method == 'GET':
+        scope.require_permission('manage_access')
+        can_manage_org_access = scope.has_permission('manage_access', organization=True)
+        branch_scope = scope.organization.branches.all() if can_manage_org_access else scope.organization.branches.filter(
+            permission_grants__user=scope.user, permission_grants__permission='manage_access',
+        ).distinct()
+        branch_members = branch_scope.filter(memberships__isnull=False)
+        memberships = OrganizationMembership.objects.filter(organization=scope.organization) if can_manage_org_access else OrganizationMembership.objects.none()
+        access_rows = OrganizationAccess.objects.filter(organization=scope.organization)
+        if not can_manage_org_access:
+            access_rows = access_rows.filter(branch__in=branch_scope)
+        return JsonResponse({
+            'organization_members': list(memberships.select_related('user').values('id', 'user_id', 'user__username')),
+            'branch_members': list(branch_members
+                .values('memberships__id', 'memberships__user_id', 'memberships__user__username', 'id', 'name')),
+            'permissions': list(access_rows
+                .select_related('user', 'branch').values('id', 'user_id', 'user__username', 'branch_id', 'permission')),
+        })
+
+    scope.require_permission('manage_access')
+    data = body(request)
+    action = data.get('action')
+    user = get_object_or_404(User, pk=integer(data.get('user'), 'user'), is_active=True)
+    if action == 'member':
+        scope.require_permission('manage_access', organization=True)
+        membership, created = OrganizationMembership.objects.get_or_create(user=user, organization=scope.organization)
+        if request.method == 'DELETE':
+            membership.delete()
+        return JsonResponse({'saved': request.method == 'POST', 'created': created})
+
+    if action == 'branch_member':
+        branch = get_object_or_404(scope.organization.branches, pk=integer(data.get('branch'), 'branch'))
+        if not scope.has_permission('manage_access', branch.pk):
+            raise PermissionDenied
+        membership, created = BranchMembership.objects.get_or_create(user=user, branch=branch)
+        if request.method == 'DELETE':
+            membership.delete()
+        return JsonResponse({'saved': request.method == 'POST', 'created': created})
+
+    if action == 'permission':
+        grant_id = data.get('id')
+        if request.method == 'DELETE':
+            grant = get_object_or_404(OrganizationAccess, pk=integer(grant_id, 'permission grant'), organization=scope.organization)
+            if not scope.owner and (grant.branch_id is None or not scope.has_permission('manage_access', grant.branch_id)):
+                raise PermissionDenied
+            grant.delete()
+            return JsonResponse({'deleted': True})
+
+        permission = data.get('permission')
+        if permission not in dict(OrganizationAccess._meta.get_field('permission').choices):
+            raise InvalidRequest('Choose a valid permission.')
+        branch = None
+        if data.get('branch'):
+            branch = get_object_or_404(scope.organization.branches, pk=integer(data['branch'], 'branch'))
+            if not scope.owner and not scope.has_permission('manage_access', branch.pk):
+                raise PermissionDenied
+        elif not scope.owner:
+            raise PermissionDenied
+        if not scope.owner and (permission in ('manage_access', 'manage_organization') or not scope.has_permission(permission, branch.pk if branch else None)):
+            raise PermissionDenied
+        grant = OrganizationAccess(user=user, organization=scope.organization, branch=branch, permission=permission)
+        grant.full_clean()
+        grant.save()
+        return JsonResponse({'id': grant.pk, 'saved': True}, status=201)
+
+    raise InvalidRequest('Choose a membership or permission action.')
 
 
 @group_endpoint(['GET'])
-def organizations(request):
-    rows = available_organizations(request.user).select_related('group')
-    groups = OrganizationGroup.objects.filter(organizations__in=rows).distinct()
-    return JsonResponse({'organizations': [organization_data(request.user, row) for row in rows],
-                         'groups': [{'id': row.pk, 'name': row.name, 'can_manage': manageable_groups(request.user).filter(pk=row.pk).exists()} for row in groups],
-                         'can_create_group': request.user.is_superuser or rows.filter(owner=request.user).exists()})
+def organization_access_users(request, pk):
+    """Find accounts that an organization access manager can assign relationships or permissions to."""
+    scope = Scope(request.user, pk)
+    scope.require_permission('manage_access')
+    query = request.GET.get('q', '').strip()
+    if len(query) < 2:
+        return JsonResponse({'results': []})
+    users = User.objects.filter(is_active=True).filter(
+        Q(username__icontains=query) | Q(email__icontains=query) |
+        Q(first_name__icontains=query) | Q(last_name__icontains=query)
+    ).order_by('username')[:20]
+    return JsonResponse({'results': [
+        {
+            'id': user.pk,
+            'username': user.username,
+            'name': user.get_full_name() or user.username,
+            'email': user.email,
+        }
+        for user in users
+    ]})
 
 
 @group_endpoint(['POST'])
@@ -68,7 +213,7 @@ def organizations(request):
 def create_group(request):
     data = body(request)
     org = get_object_or_404(available_organizations(request.user), pk=integer(data.get('organization'), 'organization'))
-    if not request.user.is_superuser and (org.owner_id != request.user.pk or not request.user.is_organization_user):
+    if not request.user.is_superuser and org.owner_id != request.user.pk:
         raise PermissionDenied
     org = Organization.objects.select_for_update().get(pk=org.pk)
     if org.group_id:
@@ -77,7 +222,7 @@ def create_group(request):
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
         raise InvalidRequest('Enter a group name of 1–200 characters.')
     group = OrganizationGroup.objects.create(name=name.strip(), created_by=request.user)
-    GroupMembership.objects.create(group=group, user=request.user, role='admin')
+    GroupMembership.objects.get_or_create(group=group, user=request.user)
     org.group = group
     org.save(update_fields=['group'])
     return JsonResponse({'id': group.pk, 'name': group.name}, status=201)
@@ -91,7 +236,7 @@ def add_organization(request, pk):
     if data.get('organization'):
         # Existing companies can only be linked by their owner or the platform administrator.
         org = get_object_or_404(Organization.objects.select_for_update(), pk=integer(data['organization'], 'organization'))
-        if not request.user.is_superuser and (org.owner_id != request.user.pk or not request.user.is_organization_user):
+        if not request.user.is_superuser and org.owner_id != request.user.pk:
             raise PermissionDenied
         if org.group_id:
             raise InvalidRequest('This organization already belongs to a group; no company was moved.')
@@ -114,37 +259,14 @@ def memberships(request, pk):
     group = get_object_or_404(manageable_groups(request.user).select_for_update(), pk=pk)
     if request.method == 'GET':
         rows = group.memberships.select_related('user').order_by('user__username')
-        assignments = OrganizationAccess.objects.filter(organization__group=group).select_related('user', 'organization', 'branch')
-        return JsonResponse({'members': [{'id': row.pk, 'user_id': row.user_id, 'username': row.user.username, 'name': row.user.get_full_name() or row.user.username, 'role': row.role} for row in rows],
-            'assignments': [{'id': row.pk, 'username': row.user.username, 'organization': row.organization_id, 'organization_name': row.organization.name, 'branch': row.branch_id, 'branch_name': row.branch.name if row.branch_id else '', 'role': row.role} for row in assignments]})
+        return JsonResponse({'members': [{'id': row.pk, 'user_id': row.user_id, 'username': row.user.username, 'name': row.user.get_full_name() or row.user.username} for row in rows]})
     data = body(request)
     if request.method == 'DELETE':
-        if data.get('assignment'):
-            get_object_or_404(OrganizationAccess, organization__group=group, pk=integer(data['assignment'], 'assignment')).delete()
-        else:
-            member = get_object_or_404(GroupMembership, group=group, pk=integer(data.get('id'), 'membership'))
-            if member.role == 'admin' and not group.memberships.filter(role='admin').exclude(pk=member.pk).exists():
-                raise InvalidRequest('Keep at least one group administrator.')
-            member.delete()
+        member = get_object_or_404(GroupMembership, group=group, pk=integer(data.get('id'), 'membership'))
+        member.delete()
     else:
         user = get_object_or_404(User, username=data.get('username', ''), is_active=True)
-        role = data.get('role')
-        if data.get('organization'):
-            org = get_object_or_404(group.organizations, pk=integer(data['organization'], 'organization'))
-            if role not in ('admin', 'manager', 'viewer'):
-                raise InvalidRequest('Choose an organization access role.')
-            branch = get_object_or_404(org.branches, pk=integer(data['branch'], 'branch')) if data.get('branch') else None
-            assignment = OrganizationAccess.objects.filter(user=user, organization=org).first() or OrganizationAccess(user=user, organization=org)
-            assignment.role, assignment.branch = role, branch
-            assignment.full_clean()
-            assignment.save()
-        else:
-            if role not in ('admin', 'viewer'):
-                raise InvalidRequest('Choose administrator or reporting viewer.')
-            member = GroupMembership.objects.filter(group=group, user=user).first()
-            if member and member.role == 'admin' and role != 'admin' and not group.memberships.filter(role='admin').exclude(pk=member.pk).exists():
-                raise InvalidRequest('Keep at least one group administrator.')
-            GroupMembership.objects.update_or_create(group=group, user=user, defaults={'role': role})
+        GroupMembership.objects.get_or_create(group=group, user=user)
     return JsonResponse({'saved': True})
 
 
@@ -159,8 +281,7 @@ def reporting_scopes(request):
         if not rows.exists():
             raise PermissionDenied
     scopes = [Scope(request.user, row.pk) for row in rows]
-    # Ordinary employees keep their existing personal/branch screens; consolidated reporting is managerial.
-    return [scope for scope in scopes if scope.manage_employees]
+    return [scope for scope in scopes if scope.has_permission('view_reports') and scope.has_permission('view_organization')]
 
 
 @group_endpoint(['GET'])
@@ -169,7 +290,9 @@ def overview(request):
     result = []
     for scope in reporting_scopes(request):
         data = report_api.bases(scope)
-        if scope.access_role in ('manager', 'legacy'):
+        if not scope.has_permission('view_sms'):
+            data.pop('sms', None)
+        else:
             data['sms'] = data['sms'].filter(branch__in=scope.branches)
         branch = request.GET.get('branch', 'all')
         if branch != 'all':
@@ -177,7 +300,7 @@ def overview(request):
             if not scope.branches.filter(pk=branch_id).exists():
                 continue
             data = {key: queryset.filter(**{('inquiry__branch_id' if key == 'followups' else 'branch_id'): branch_id}) for key, queryset in data.items()}
-        filtered = {key: dates(request, data[key], report_api.DATE_FIELDS[key]) for key in ('customers', 'inquiries', 'sales', 'projects', 'work', 'sms')}
+        filtered = {key: dates(request, data[key], report_api.DATE_FIELDS[key]) for key in ('customers', 'inquiries', 'sales', 'projects', 'work', 'sms') if key in data}
         sales = filtered['sales']
         total = sales.aggregate(total=Sum('amount'))['total'] or 0
         employees = scope.employees.filter(user__is_active=True)
@@ -216,8 +339,10 @@ def records(request):
     search = request.GET.get('search', '').strip()
     selected_branch = request.GET.get('branch', 'all')
     for scope in scopes:
+        if kind == 'sms' and not scope.has_permission('view_sms'):
+            continue
         queryset = scope.employees if kind == 'employees' else report_api.bases(scope)[kind]
-        if kind == 'sms' and scope.access_role in ('manager', 'legacy'):
+        if kind == 'sms':
             queryset = queryset.filter(branch__in=scope.branches)
         if selected_branch != 'all':
             queryset = queryset.filter(**{branch + '_id': integer(selected_branch, 'branch')})

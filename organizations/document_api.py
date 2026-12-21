@@ -74,8 +74,8 @@ def _selected_branch(scope, requested=None):
     return get_object_or_404(scope.branches.filter(status='Active'), pk=branch_id)
 
 
-def _can_manage(scope, user_id):
-    return scope.manage_employees or user_id == scope.user.pk
+def _can_manage(scope, user_id, branch_id):
+    return scope.has_permission("manage_documents", branch_id) or user_id == scope.user.pk
 
 
 def _folder_data(folder, scope):
@@ -88,7 +88,7 @@ def _folder_data(folder, scope):
         'project': {'id': folder.project_id, 'name': folder.project.name} if folder.project_id else None,
         'created_by': folder.created_by.get_full_name() or folder.created_by.username if folder.created_by else 'Former user',
         'created_at': folder.created_at.isoformat(),
-        'can_manage': _can_manage(scope, folder.created_by_id),
+        'can_manage': _can_manage(scope, folder.created_by_id, folder.branch_id),
     }
 
 
@@ -118,7 +118,7 @@ def _document_data(document, scope):
         'folder_path': _folder_path(folder) if folder else [],
         'customer': {'id': folder.customer_id, 'name': folder.customer.name} if folder and folder.customer_id else None,
         'project': {'id': folder.project_id, 'name': folder.project.name} if folder and folder.project_id else None,
-        'can_manage': _can_manage(scope, document.uploaded_by_id),
+        'can_manage': _can_manage(scope, document.uploaded_by_id, document.branch_id),
     }
 
 
@@ -146,7 +146,7 @@ def documents(request):
         return create_folder(request)
 
     branches = scope.branches
-    branch_filter = request.GET.get('branch', 'all' if scope.owner else str(scope.branch_id))
+    branch_filter = request.GET.get('branch', 'all' if scope.owner or scope.branches.count() != 1 else str(scope.branch_id))
     if branch_filter != 'all':
         branches = branches.filter(pk=integer(branch_filter, 'branch'))
         if not branches.exists():
@@ -247,6 +247,7 @@ def create_folder(request):
 
     if not scope.branches.filter(pk=branch.pk).exists():
         raise InvalidRequest('Choose a branch you can access.')
+    scope.require_permission('manage_documents', branch.pk)
     if branch.status != 'Active':
         raise InvalidRequest('Choose an active branch.')
     if project and project.branch_id != branch.pk:
@@ -275,7 +276,7 @@ def create_folder(request):
 def folder_detail(request, pk):
     scope = request.scope
     folder = get_object_or_404(_folder_queryset(scope), pk=pk)
-    if not _can_manage(scope, folder.created_by_id):
+    if not _can_manage(scope, folder.created_by_id, folder.branch_id):
         from django.core.exceptions import PermissionDenied
         raise PermissionDenied
 
@@ -378,6 +379,8 @@ def upload_files(request):
     else:
         branch = _selected_branch(scope, request.POST.get('branch'))
 
+    scope.require_permission('manage_documents', branch.pk)
+
     records = []
     try:
         with transaction.atomic():
@@ -424,7 +427,7 @@ def file_detail(request, pk):
         response['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'self'"
         return response
 
-    if not _can_manage(scope, document.uploaded_by_id):
+    if not _can_manage(scope, document.uploaded_by_id, document.branch_id):
         from django.core.exceptions import PermissionDenied
         raise PermissionDenied
 
@@ -489,10 +492,10 @@ def transfer(request):
             roots = [folder for folder in selected_folders.values() if not ancestor_selected(folder.parent)]
             files = [file for file in selected_files.values() if not ancestor_selected(file.folder)]
             def require_manage(folder):
-                if not _can_manage(scope, folder.created_by_id):
+                if not _can_manage(scope, folder.created_by_id, folder.branch_id):
                     raise PermissionDenied
                 for file in folder.documents.all():
-                    if not _can_manage(scope, file.uploaded_by_id):
+                    if not _can_manage(scope, file.uploaded_by_id, file.branch_id):
                         raise PermissionDenied
                 for child in folder.children.all():
                     require_manage(child)
@@ -500,7 +503,7 @@ def transfer(request):
                 for folder in roots:
                     require_manage(folder)
                 for file in files:
-                    if not _can_manage(scope, file.uploaded_by_id):
+                    if not _can_manage(scope, file.uploaded_by_id, file.branch_id):
                         raise PermissionDenied
             def unique_name(name, folder, is_folder, exclude=None):
                 query = DocumentFolder.objects.filter(organization=scope.organization, branch=branch, parent=folder) if is_folder else OfficeDocument.objects.filter(organization=scope.organization, branch=branch, folder=folder)

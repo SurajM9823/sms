@@ -1,10 +1,24 @@
 from django import forms
-from .models import Organization, Branch
+from django.contrib.auth.forms import UserCreationForm
+
+from django.db import transaction
+from .models import (
+    Branch,
+    BranchMembership,
+    Designation,
+    Employee,
+    Organization,
+    OrganizationAccess,
+    OrganizationMembership,
+    Role,
+    User,
+)
 
 class OrganizationForm(forms.ModelForm):
     class Meta:
         model = Organization
         fields = ['name', 'email', 'phone', 'address']
+
 
 class BranchForm(forms.ModelForm):
     class Meta:
@@ -18,11 +32,6 @@ class BranchForm(forms.ModelForm):
         if Branch.objects.filter(organization=self.instance.organization, code=code).exclude(pk=self.instance.pk).exists():
             raise forms.ValidationError('This branch code is already used in your organization.')
         return code
-
-
-from django.contrib.auth.forms import UserCreationForm
-from django.db import transaction
-from .models import User, Role, Designation, Employee
 
 
 class BranchUserForm(UserCreationForm):
@@ -57,6 +66,21 @@ class BranchUserForm(UserCreationForm):
         if not commit:
             raise ValueError('Branch user creation requires commit=True.')
         user.save()
+        BranchMembership.objects.get_or_create(user=user, branch=self.branch)
+        OrganizationMembership.objects.get_or_create(user=user, organization=self.branch.organization)
+        OrganizationAccess.objects.get_or_create(
+            user=user, organization=self.branch.organization, branch=self.branch,
+            permission="view_organization",
+        )
+        if self.cleaned_data["role"].can_manage_users:
+            OrganizationAccess.objects.get_or_create(
+                user=user, organization=self.branch.organization, branch=self.branch,
+                permission="manage_employees",
+            )
+            OrganizationAccess.objects.get_or_create(
+                user=user, organization=self.branch.organization, branch=self.branch,
+                permission="manage_work",
+            )
         if self.cleaned_data['is_employee']:
             Employee.objects.create(user=user, **{key: self.cleaned_data[key] for key in ['designation', 'phone', 'joined_on', 'address']})
         return user
